@@ -76,3 +76,27 @@ profile without rebooting Pico; and switch apps while a download is active.
 Native tests cover software cancellation and scheduling, not Sony kernel locks
 or physical USB timing. Record PSP model/CFW, failing app and freeze/power-off
 behavior for any remaining failure. Firmware 1.2 ZIP is retained for rollback.
+
+## Headphone audio / named discovery (1.5.1)
+
+Install the matched PRX/UF2/EBOOT and reboot the PSP. Start with PSP speakers.
+For Buds Live, disable the phone's Bluetooth, wear both earbuds, hold both
+touchpads until the pairing tone, and scan from Headphones/Triangle.
+
+- Confirm the found-device count increases, names appear after inquiry/name
+  lookup, and each row shows address and RSSI. Compare the Buds address/name
+  against another Classic Bluetooth host. Record whether any devices are found
+  at all, and the scan phase/error if the buds remain absent.
+- Pair the named buds; choose Bluetooth output and X test tone. Verify both ears,
+  L/R volume changes, mirror mode and normal PSP speaker mode. Record error code
+  for failed pairing and whether PSP audio capture reports Ready.
+- Keep two controllers connected, exercise continuous inputs while streaming
+  game audio and a LAN HTTP transfer, and compare audio drop/controller latency
+  counters. Test ordinary channels, mono, SRC/Output2 and game/POPS app transitions.
+- Unplug USB and power off headphones independently. Verify local speakers return
+  and game audio keeps running. Reconnect without reboot and verify recovery.
+- Check repeated scan/cancel, missing names, pairing timeout, headset replacement,
+  saved reconnect after Pico reboot, PSP suspend/resume and companion HOME exit.
+  Device lists should preserve unique addresses, stay bounded and remain scrollable.
+
+Native tests cannot establish RF discovery, audibility or Sony kernel-hook safety.

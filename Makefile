@@ -3,8 +3,8 @@ PICO_SDK_PATH ?= $(abspath .build-tools/pico-sdk)
 PICO_TOOLCHAIN_PATH ?= $(abspath .build-tools/arm/root/usr)
 PICOTOOL_DIR ?= $(abspath .build-tools/picotool/install/picotool)
 
-.PHONY: all psp pico app test test-lwip test-rp2
-all: psp pico app test test-lwip test-rp2
+.PHONY: all psp pico app test test-lwip test-rp2 test-audio
+all: psp pico app test test-lwip test-rp2 test-audio
 psp:
 	$(MAKE) -C remotejoy-minus clean
 	$(MAKE) -C remotejoy-minus RJM_GATEWAY=1
@@ -41,3 +41,6 @@ test-rp2:
 	  -I$(PICO_SDK_PATH)/src/rp2350/hardware_regs/include \
 	  remotejoy-minus/pico2w/tests/gateway_rp2_test.c -o /tmp/pipsp-rp2-test
 	ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 /tmp/pipsp-rp2-test
+
+test-audio:
+	python3 tests/run_audio_tests.py --pico-sdk "$(PICO_SDK_PATH)" --cc "$(CC)"

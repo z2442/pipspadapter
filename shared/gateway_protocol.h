@@ -9,6 +9,7 @@
 #define PG_VERSION 1
 #define PG_WIFI_MAX 16
 #define PG_BT_MAX 16
+#define PG_AUDIO_MAX 32
 enum PgCommand
 {
     PG_VERSION_GET = 1,

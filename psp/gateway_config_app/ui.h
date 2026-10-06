@@ -14,6 +14,7 @@ void ui_rect(int x, int y, int w, int h, uint32_t color);
 void ui_text(int x, int y, uint32_t color, const char *format, ...);
 void ui_card(unsigned index, int selected, const char *title, const char *detail, unsigned icon);
 void ui_row(unsigned row, int selected, const char *title, const char *detail);
+void ui_device(unsigned row, int selected, const char *name, const uint8_t *address, int rssi);
 void ui_value(unsigned row, const char *label, const char *value);
 void ui_empty(const char *title, const char *detail);
 #endif

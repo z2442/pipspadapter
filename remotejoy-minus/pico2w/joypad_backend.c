@@ -146,6 +146,7 @@ static void remap_players(void)
 static void update_scan_state(void)
 {
     struct RjmPortalSlot slots[2];
+    if (gw_audio_scanning()) return; /* Dedicated A2DP discovery owns inquiry/name resolution. */
     bool explicit_scan = rjm_portal_pairing_slot() >= 0 || gw_bt_scan_requested() || gw_audio_scanning();
     if (!explicit_scan && gw_audio_radio_busy()) {
         btstack_host_suppress_scan(true);

@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Sanitize the shared mixer and real Pico A2DP state machine with SDK codecs."""
+import argparse
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--pico-sdk", type=Path, default=Path(".build-tools/pico-sdk"))
+parser.add_argument("--cc", default=os.environ.get("CC", "cc"))
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+bt = args.pico_sdk.resolve() / "lib/btstack"
+compiler = shlex.split(args.cc)
+flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-g"]
+env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="halt_on_error=1")
+
+
+def run(argv):
+    subprocess.run(argv, cwd=root, env=env, check=True)
+
+
+with tempfile.TemporaryDirectory(prefix="pipsp-audio-") as directory:
+    temp = Path(directory)
+    mixer = temp / "mixer"
+    run(compiler + flags + ["-Ishared", "shared/gateway_audio.c", "tests/gateway_audio_test.c", "-o", str(mixer)])
+    run([str(mixer)])
+    includes = [root / "tests/audio_stubs", root / "remotejoy-minus/pico2w", root / "shared",
+                root / "remotejoy-minus/pico2w/external/joypad-os/src", bt / "src",
+                bt / "3rd-party/yxml", bt / "3rd-party/bluedroid/encoder/include",
+                bt / "3rd-party/bluedroid/decoder/include"]
+    backend_flags = flags + ["-ffunction-sections", "-fdata-sections", "-DBTSTACK_USE_CYW43=1"]
+    backend_flags += ["-I" + str(path) for path in includes]
+    sources = [root / "tests/gateway_audio_backend_test.c", root / "shared/gateway_audio.c",
+               bt / "src/btstack_util.c", bt / "src/classic/btstack_sbc_bluedroid.c",
+               bt / "src/classic/btstack_sbc_encoder_bluedroid.c", bt / "src/classic/btstack_sbc_plc.c"]
+    sources += sorted((bt / "3rd-party/bluedroid/encoder/srce").glob("*.c"))
+    sources += sorted((bt / "3rd-party/bluedroid/decoder/srce").glob("*.c"))
+    objects = []
+    for index, source in enumerate(sources):
+        obj = temp / f"source-{index}.o"
+        # SDK fixed-point arithmetic expects two's-complement signed wrapping.
+        # Keep repository application code under the full overflow sanitizer.
+        codec_flags = ["-fwrapv"] if "bluedroid" in str(source) else []
+        run(compiler + backend_flags + codec_flags + ["-c", str(source), "-o", str(obj)])
+        objects.append(str(obj))
+    backend = temp / "backend"
+    run(compiler + flags + ["-Wl,--gc-sections"] + objects + ["-lm", "-o", str(backend)])
+    run([str(backend)])

@@ -65,7 +65,7 @@ static uint8_t audio[80];
 static uint32_t stats[17];
 static char firmware[64] = "Unknown";
 struct BtDevice { uint8_t address[6]; int8_t rssi; char name[40]; };
-static struct BtDevice controllers[PG_BT_MAX], headphones[PG_BT_MAX];
+static struct BtDevice controllers[PG_BT_MAX], headphones[PG_AUDIO_MAX];
 static unsigned controller_count, headphone_count, headphone_selection;
 static bool query(unsigned cmd, const void *p, unsigned n, void *out, unsigned size)
 {
@@ -80,7 +80,7 @@ static void refresh(void)
 {
     available = query(PG_STATUS, NULL, 0, status, sizeof(status));
     if (!available) { memset(status, 0, sizeof(status)); return; }
-    status[38] = status[95] = status[143] = 0;
+    status[38] = status[103] = status[151] = 0;
 }
 static void ip_text(char *out, unsigned size, uint32_t n)
 {
@@ -415,7 +415,8 @@ static void bt_results(bool is_audio)
     unsigned *total = is_audio ? &headphone_count : &controller_count;
     struct BtDevice *devices = is_audio ? headphones : controllers;
     unsigned reported = is_audio ? audio[4] : status[55];
-    if (reported > PG_BT_MAX) reported = PG_BT_MAX;
+    unsigned limit = is_audio ? PG_AUDIO_MAX : PG_BT_MAX;
+    if (reported > limit) reported = limit;
     *total = 0;
     for (unsigned i = 0; i < reported; ++i) {
         uint8_t index = i, data[47];
@@ -559,13 +560,14 @@ int main(void)
             unsigned total = headphones_screen ? headphone_count : controller_count;
             unsigned selected = headphones_screen ? headphone_selection : bt_selection;
             unsigned first = selected >= 5 ? selected - 4 : 0;
-            snprintf(detail, sizeof(detail), "%s / %u found", headphones_screen ? "Classic Bluetooth audio" :
+            snprintf(detail, sizeof(detail), "%s / %u devices found", headphones_screen ?
+                audio[3] ? audio[76] == 2 ? "Fetching device names" : "Scanning nearby devices" : "Nearby Bluetooth devices" :
                 slot ? "Pair to Player 2" : "Pair to Player 1", total);
             ui_text(28, 56, UI_MUTED, "%s", detail);
-            if (!total) ui_empty(headphones_screen && audio[3] ? "Finding headphones..." : "Put your device in pairing mode", "Triangle scans. Select a device, then press X to pair.");
+            if (!total) ui_empty(headphones_screen && audio[3] ? "Finding nearby Bluetooth devices..." : "Put your device in pairing mode", "Buds Live: wear both buds and hold both touchpads.");
             for (unsigned i = first; i < total && i < first + 5; ++i) {
                 snprintf(detail, sizeof(detail), "%02X:%02X:%02X:%02X:%02X:%02X", devices[i].address[0], devices[i].address[1], devices[i].address[2], devices[i].address[3], devices[i].address[4], devices[i].address[5]);
-                ui_row(i - first + 1, selected == i, devices[i].name[0] ? devices[i].name : detail, NULL);
+                ui_device(i - first, selected == i, devices[i].name, devices[i].address, devices[i].rssi);
             }
             hint = headphones_screen ? "X Pair   Triangle Scan   O Cancel / Back" : "X Pair   Square Player   Triangle Scan   O Cancel";
         } else if (screen == 11) {
@@ -587,7 +589,7 @@ int main(void)
         } else if (screen == 6) {
             ui_value(0, "Pico firmware", firmware);
             snprintf(value, sizeof(value), "%u", PG_VERSION); ui_value(1, "Config protocol", value);
-            ui_value(2, "Companion app", "Pico Gateway 1.5");
+            ui_value(2, "Companion app", "Pico Gateway 1.5.1");
             ui_value(3, "Update files", "PRX + UF2 + EBOOT.PBP");
         } else if (screen == 7) {
             ui_value(0, "USB networking", status[52] ? "Mounted" : "Unavailable");

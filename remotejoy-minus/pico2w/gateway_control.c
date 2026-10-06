@@ -51,6 +51,7 @@ static void hci_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
     const uint8_t *name = NULL;
     unsigned length = 0;
     int8_t rssi = 0;
+    bool name_only = false;
     if (p[0] == GAP_EVENT_INQUIRY_RESULT && n >= 27)
     {
         if (((gap_event_inquiry_result_get_class_of_device(p) >> 8) & 31) == 4) return;
@@ -86,6 +87,13 @@ static void hci_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
             at += size + 1;
         }
     }
+    else if (p[0] == HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE && n >= 9 && !p[2])
+    {
+        hci_event_remote_name_request_complete_get_bd_addr(p, address);
+        name = p + 9;
+        while (length < n - 9u && name[length]) ++length;
+        name_only = true;
+    }
     else
         return;
     unsigned at = bt_count;
@@ -95,7 +103,7 @@ static void hci_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
             at = i;
             break;
         }
-    if (at >= PG_BT_MAX)
+    if (at >= PG_BT_MAX || (name_only && at == bt_count))
         return;
     if (at == bt_count)
     {
@@ -104,7 +112,7 @@ static void hci_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
     }
     struct BtResult *result = &bt_results[at];
     memcpy(result->address, address, 6);
-    result->rssi = rssi;
+    if (!name_only) result->rssi = rssi;
     if (name)
     {
         if (length > 39)
@@ -123,8 +131,8 @@ static uint16_t execute(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *out,
     case PG_VERSION_GET:
         if (n)
             return PG_INVALID;
-        memcpy(out, "Pico Gateway 1.5", 16);
-        *size = 16;
+        memcpy(out, "Pico Gateway 1.5.1", 18);
+        *size = 18;
         return PG_OK;
     case PG_STATUS:
     {

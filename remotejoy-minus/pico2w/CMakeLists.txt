@@ -109,3 +109,8 @@ if(RJM_GATEWAY_UART)
     pico_enable_stdio_uart(remotejoy_minus_pico2w 1)
 endif()
 pico_add_extra_outputs(remotejoy_minus_pico2w)
+
+# The SDK fixed-point SBC codec intentionally shifts signed two's-complement data.
+file(GLOB RJM_SBC_ENCODER_SOURCES "${BTSTACK_ROOT}/3rd-party/bluedroid/encoder/srce/*.c")
+set_source_files_properties(${RJM_SBC_ENCODER_SOURCES} PROPERTIES COMPILE_OPTIONS "-fwrapv")
+set_source_files_properties(gateway_audio.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")

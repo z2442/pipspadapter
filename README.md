@@ -17,24 +17,29 @@ Implemented:
   separate checksummed flash record. Passwords are not logged or returned.
 - Dedicated, versioned USB configuration, available without PSP networking or
   Wi-Fi. USBNet hook initialization failure leaves configuration available.
-- **Pico Gateway** PSP app: Wi-Fi selection/password via OSK, connection progress,
+- **Pico Gateway** PSP app: graphical dashboard, named Bluetooth device lists,
+  A2DP headphone pairing/output/volume/test tone, Wi-Fi selection/password via OSK, connection progress,
   IP/gateway/DNS, controller scan/pair/forget/assignment, firmware, reboot, live
   traffic/error/latency/memory counters, and DNS/TCP/HTTP diagnostics.
 - Existing RemoteJoy web portal remains a fallback for advanced button mapping.
 - Native sanitized packet/protocol tests and actual lwIP callback/queue tests.
 
-The user confirmed Internet access with 1.2, then reported crashes in other apps,
-intermittent Pico detection and DHCP failures requiring Pico reboot after 1.3.
-Firmware/plugin **1.4** adds real USB cancellation and timeout recovery, stops
-active transfers during device teardown, arms PSP config replies before sending
-commands, drains stale replies and protects PSP network handles during app exit.
-The fast EPX bulk path from 1.3 remains enabled. Builds and native regression
-checks pass; crash-free PSP operation still needs hardware verification.
-See [BUILD_REPORT.md](BUILD_REPORT.md).
+**1.5.1 adds a graphical PSP dashboard and Bluetooth headphone pairing/audio.**
+Headphone discovery shows up to 32 nearby Classic Bluetooth devices with names,
+addresses and signal strength, and requests missing device names. The scanner
+uses general inquiry independently of controller discovery so unnamed or unusual
+class information does not hide devices such as Galaxy Buds Live. The first
+scanner did not find the user's Buds Live; the revised discovery behavior is
+covered by native tests, but a successful hardware retest is still required.
 
-For 1.4, install the updated **PSP plugin, Pico UF2 and Pico Gateway EBOOT.PBP**.
-Reboot the PSP after replacing the plugin to load the new kernel code. The 1.2
-ZIP remains available as the previously working rollback release.
+The kernel plugin taps PSP PCM, sends it over the existing RemoteJoy USB bulk
+channel and the Pico encodes SBC for an A2DP headphone. The app selects PSP,
+Bluetooth, or both outputs, adjusts headphone volume, and plays a test tone.
+Install the matching **PRX, Pico UF2 and EBOOT.PBP**, then reboot the PSP.
+The package is `artifacts/Pico-Gateway-1.5.1.zip`.
+See [AUDIO.md](AUDIO.md) for controls, Buds Live pairing instructions, supported
+capture paths and hardware qualification limits. Builds and native audio/network/
+USB checks pass; physical audio and crash-free operation remain hardware checks.
 
 ## Install and configure
 
@@ -56,10 +61,13 @@ ZIP remains available as the previously working rollback release.
    **automatic IP and DNS**. The PSP gets `10.77.0.2`; its DNS queries to the
    Pico gateway are forwarded to the router-provided resolver, with `1.1.1.1`
    fallback when no resolver is supplied.
-6. Pair a controller from the app. Up/down selects a discovered device; Square
+6. Open Controllers and press Triangle to scan/pair. Up/down selects a discovered device; Square
    changes the target player slot; X pairs. With no result selected, X pairs the
    next supported controller. Player 2 follows RemoteJoy's existing POPS policy.
    Controller screens can forget or swap assignments.
+7. Open Headphones and press Triangle to discover nearby Bluetooth devices, then
+   X to pair. Left/right selects the audio output, L/R changes headphone volume,
+   and X plays a test tone. Pair controllers before enabling Bluetooth audio.
 
 Use the app's Internet Test for DNS/TCP/HTTP. Square sets a custom `host:port`
 (default port 80) and path for larger transfers. The result includes body length
@@ -82,7 +90,8 @@ make PICO_SDK_PATH=/path/to/pico-sdk \
      PICOTOOL_DIR=/path/to/picotool/cmake
 ```
 
-Targets: `make psp`, `make pico`, `make app`, `make test`, `make test-lwip`.
+Targets: `make psp`, `make pico`, `make app`, `make test`, `make test-lwip`,
+`make test-rp2`, `make test-audio`.
 `make all` builds all targets and runs the native suites. `test-lwip` uses the
 SDK's actual lwIP sources and mocked radio/clock, with host ABI alignment.
 Clean PSP objects when changing compile-time options; the root PSP target does so.

@@ -4,8 +4,13 @@
 #include <string.h>
 #include "../remotejoy-minus/pico2w/gateway_audio.c"
 uint32_t mock_audio_us;
+static gap_security_level_t security;
+gap_security_level_t gap_get_security_level(void) { return security; }
+void gap_set_security_level(gap_security_level_t level) { security = level; }
+void gap_request_security_level(hci_con_handle_t handle, gap_security_level_t level) { (void)handle; assert(level == LEVEL_2); }
 void hci_dump_log(int level, const char *format, ...) { (void)level; (void)format; }
-static unsigned disconnects, sends, scan_updates, writes;
+static unsigned disconnects, sends, scan_updates, writes, inquiries, name_requests;
+static uint32_t inquiry_lap;
 static bool flash_fail;
 static btstack_packet_handler_t a2dp_callback;
 static avdtp_stream_endpoint_t endpoint;
@@ -41,6 +46,11 @@ uint8_t sdp_register_service(const uint8_t *record) { (void)record; return 0; }
 void hci_add_event_handler(btstack_packet_callback_registration_t *cb) { (void)cb; }
 bool btstack_host_is_powered_on(void) { return true; }
 void btstack_host_stop_scan(void) { }
+int gap_inquiry_start(uint8_t duration) { assert(duration == 5); ++inquiries; return 0; }
+int gap_inquiry_stop(void) { return 0; }
+void gap_inquiry_set_lap(uint32_t lap) { inquiry_lap = lap; }
+int gap_remote_name_request(const bd_addr_t address, uint8_t page_mode, uint16_t clock)
+{ (void)address; (void)page_mode; assert(clock & 0x8000); ++name_requests; return 0; }
 void btstack_host_start_timed_scan(uint32_t duration) { assert(duration == 20000); }
 void btstack_host_suppress_scan(bool suppress) { (void)suppress; }
 bool gw_bt_scan_requested(void) { return false; }
@@ -79,7 +89,25 @@ int main(void)
     assert(command(PG_AUDIO_SCAN, NULL, 0) == PG_BUSY);
     uint8_t missing = 0;
     assert(command(PG_AUDIO_RESULT, &missing, 1) == PG_NOT_FOUND);
-    count = 1; memcpy(results[0].address, "ABCDEF", 6); strcpy(results[0].name, "Test headphones");
+    mock_audio_us = 100000; gw_audio_task();
+    assert(inquiry_active && inquiries == 1 && inquiry_lap == GAP_IAC_GENERAL_INQUIRY);
+    uint8_t inquiry[27] = {GAP_EVENT_INQUIRY_RESULT,25,'F','E','D','C','B','A',1,0,0,0,0,0,1,200};
+    /* Unknown/missing CoD and no EIR name: do not hide the buds. */
+    hci_event(HCI_EVENT_PACKET,0,inquiry,sizeof(inquiry));
+    assert(count == 1 && !results[0].name[0]);
+    hci_event(HCI_EVENT_PACKET,0,inquiry,sizeof(inquiry)); assert(count == 1);
+    uint8_t completed[3] = {GAP_EVENT_INQUIRY_COMPLETE,1,0};
+    hci_event(HCI_EVENT_PACKET,0,completed,sizeof(completed)); gw_audio_task();
+    assert(name_index == 0 && name_requests == 1 && rjm_bt_external_name((uint8_t *)"ABCDEF"));
+    uint8_t named[30] = {HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE,28,0,'F','E','D','C','B','A'};
+    memcpy(named + 9,"Galaxy Buds Live",16);
+    hci_event(HCI_EVENT_PACKET,0,named,sizeof(named));
+    assert(name_index < 0 && !strcmp(results[0].name,"Galaxy Buds Live"));
+    uint8_t listed[240]; uint16_t listed_size;
+    assert(gw_audio_command(PG_AUDIO_RESULT,&missing,1,listed,&listed_size) == PG_OK);
+    assert(listed_size == 47 && !memcmp(listed,"ABCDEF",6) && !strcmp((char *)listed + 7,"Galaxy Buds Live"));
+    assert(gw_audio_command(PG_AUDIO_STATUS,NULL,0,listed,&listed_size) == PG_OK && listed[4] == 1 && listed[77] == 1);
+
     assert(command(PG_AUDIO_PAIR, "GHIJKL", 6) == PG_NOT_FOUND);
     assert(command(PG_AUDIO_PAIR, "ABCDEF", 6) == PG_OK && cid == 7 && state == 2 && !saved);
     assert(command(PG_AUDIO_PAIR, "ABCDEF", 6) == PG_BUSY);
@@ -96,7 +124,7 @@ int main(void)
     pg_w32(packet + 12, 0x80000000u);
     assert(!gw_audio_receive(packet, 16) && capture_ready);
     assert(command(PG_AUDIO_ROUTE_SET, &mode, 1) == PG_OK);
-    assert(gw_audio_receive(packet, 16) == (PG_AUDIO_ROUTE | PG_AUDIO_MUTE));
+    assert(gw_audio_receive(packet, 16) == PG_AUDIO_ROUTE); /* Keep speakers until media is sent. */
     mode = 2; assert(command(PG_AUDIO_ROUTE_SET, &mode, 1) == PG_OK);
     assert(gw_audio_receive(packet, 16) == PG_AUDIO_ROUTE);
     pg_w32(packet + 8, PG_AUDIO_FRAMES);
@@ -108,7 +136,7 @@ int main(void)
         assert(gw_audio_receive(packet, sizeof(packet)) == PG_AUDIO_ROUTE);
     }
     assert(used == 2016 && pcm[1][0] == 37 && pcm[1][1] == -37);
-    for (unsigned i = 0; i < 4; ++i) { mock_audio_us += 2902; gw_audio_task(); }
+    for (unsigned i = 0; i < 4; ++i) { mock_audio_us += 2903; gw_audio_task(); }
     assert(send_pending && encoded_frames == 4);
     event(A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW);
     assert(sends == 1 && packets == 1 && timestamp == 512);

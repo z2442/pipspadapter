@@ -10,4 +10,6 @@ void gw_audio_usb_reset(void);
 bool gw_audio_scanning(void);
 bool gw_audio_radio_busy(void);
 bool rjm_bt_external_device(const uint8_t *address);
+bool rjm_bt_external_inquiry(void);
+bool rjm_bt_external_name(const uint8_t *address);
 #endif

@@ -1488,6 +1488,8 @@ static void sdp_query_vid_pid_callback(uint8_t packet_type, uint16_t channel, ui
 
 /* Optional platform owner for non-HID Classic profiles (e.g. A2DP). */
 extern bool rjm_bt_external_device(const uint8_t *address) __attribute__((weak));
+extern bool rjm_bt_external_inquiry(void) __attribute__((weak));
+extern bool rjm_bt_external_name(const uint8_t *address) __attribute__((weak));
 static bool external_profile_event(uint8_t *packet)
 {
     if (!rjm_bt_external_device) return false;
@@ -1500,7 +1502,9 @@ static bool external_profile_event(uint8_t *packet)
         case HCI_EVENT_PIN_CODE_REQUEST:
             hci_event_pin_code_request_get_bd_addr(packet, address); break;
         case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
-            hci_event_remote_name_request_complete_get_bd_addr(packet, address); break;
+            hci_event_remote_name_request_complete_get_bd_addr(packet, address);
+            if (rjm_bt_external_name && rjm_bt_external_name(address)) return true;
+            break;
         default: return false;
     }
     return rjm_bt_external_device(address);
@@ -1513,6 +1517,9 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
 
     if (packet_type != HCI_EVENT_PACKET) return;
 
+    if (rjm_bt_external_inquiry && rjm_bt_external_inquiry() &&
+        (hci_event_packet_get_type(packet) == GAP_EVENT_INQUIRY_RESULT ||
+         hci_event_packet_get_type(packet) == GAP_EVENT_INQUIRY_COMPLETE)) return;
     if (external_profile_event(packet)) return;
     uint8_t event_type = hci_event_packet_get_type(packet);
 

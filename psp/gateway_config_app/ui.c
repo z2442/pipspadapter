@@ -126,3 +126,16 @@ void ui_empty(const char *title, const char *detail)
     ui_text(32, 105, UI_TEXT, "%.58s", title);
     ui_text(32, 131, UI_MUTED, "%.58s", detail);
 }
+
+void ui_device(unsigned row, int selected, const char *name, const uint8_t *address, int rssi)
+{
+    int y = 70 + row * 29;
+    if (selected) {
+        ui_rect(18, y, 444, 27, UI_PANEL);
+        ui_rect(18, y, 3, 27, UI_ACCENT);
+    }
+    ui_text(30, y + 3, selected ? UI_ACCENT : UI_TEXT, "%.39s", name[0] ? name : "Unnamed device");
+    ui_text(387, y + 3, UI_MUTED, "%4d dBm", rssi);
+    ui_text(30, y + 15, UI_MUTED, "%02X:%02X:%02X:%02X:%02X:%02X",
+        address[0], address[1], address[2], address[3], address[4], address[5]);
+}

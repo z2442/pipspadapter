@@ -99,3 +99,54 @@ packets are copied into aligned kernel buffers, exchanged asynchronously with
 bounded waits, validated, then copied back. Enable the combined PRX for GAME
 before launching the app. No networking initialization is required for this
 syscall. Config-only operation should be included in hardware qualification.
+
+## Headphone audio extension (firmware 1.5 / discovery update 1.5.1)
+
+Protocol version 1 and the original status/statistics layouts are unchanged.
+New commands use the same configuration exchange and result codes:
+
+| Command | Request | Response |
+|---|---|---|
+| `40` Audio status | Empty | 80 bytes below |
+| `41` Discover nearby devices | Empty | Empty; dedicated 30-second Classic GIAC scan, max 32 devices |
+| `42` Discovered device | u8 index | Address[6], i8 RSSI, name[40]; remote names fill in asynchronously |
+| `43` Pair audio device | Address[6] from discovery | Empty; asynchronous A2DP negotiation, 20-second deadline |
+| `44` Forget headphones | Empty | Empty; removes headphone record and Classic link key |
+| `45` Set output | u8: 0 PSP, 1 Bluetooth, 2 both | Empty; requires a target and a compatible capture probe for Bluetooth |
+| `46` Headphone volume | u8 0–100 | Empty; session-only adjustments |
+| `47` Cancel audio discovery/pairing | Empty | Empty; established playback survives scan cancellation |
+
+Discovery accepts Classic results regardless of CoD and resolves missing names;
+A2DP capability is checked when pairing. BLE advertisements are not A2DP devices.
+Pairing a device assigned to a controller is rejected. Audio scan and controller
+scan/pairing are serialized. Pairing a replacement requires forgetting/disconnecting
+the current headset. Pair returns Busy while a remote name lookup is in flight.
+
+Audio status bytes: 0 state (0 no device, 1 offline target, 2 connecting, 3 stream
+opened/suspended, 4 stream started, 5 failed); 1 requested output; 2 volume;
+3 discovery active; 4 discovered count; 5 target assigned; 6 compatible USB probe
+seen; 7 Bluetooth error; 8–13 address; 14–53 name including NUL; 54 capture hooks
+ready; 55 headphone record persisted. LE u32 counters at 56 media packets,
+60 underflows, 64 drops, 68 sample rate, 72 age of last PCM block in ms (all ones
+if none). Bytes 76 discovery phase (0 idle, 1 inquiry, 2 name lookup), 77 named
+result count, 78 last scan/name error, 79 reserved zero.
+
+The existing RemoteJoy HELLO response advertises capability bit `2` alongside
+context bit `1`. After context response, the Pico keeps the HostFS IN read armed
+for up to 1024 bytes. `0x8ffc0002` is the audio command under HostFS magic
+`0x782f0812`. Probes are exactly 16 bytes; PCM blocks exactly 1024:
+
+| Offset | Meaning |
+|---|---|
+| 0, 4 | LE u32 HostFS magic, audio command |
+| 8 | LE u32 stereo frame count: 0 probe or 252 PCM |
+| 12 | LE u32 sequence, bit 31 marks capture hooks ready |
+| 16 | Interleaved signed 16-bit LE left/right PCM at 44,100 Hz |
+
+The acknowledgement is the original 12-byte HostFS response with audio command.
+Its u32 at offset 8 contains bit 0 capture/stream requested, bit 1 mute local
+speakers. Mute requires recent successful A2DP media sends; it clears on link
+loss/congestion. The kernel also gates mute on successful PCM capture and a
+heartbeat no older than 250 ms. Each transport wait is bounded to 40 ms, with
+10 ms semaphore acquisition. Old firmware never opts into this command and gets
+no audio packets. The endpoint composition remains unchanged.

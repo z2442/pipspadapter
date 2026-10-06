@@ -17,7 +17,8 @@ static volatile unsigned route_flags, heartbeat;
 static uint64_t epoch;
 static uint8_t packet[PG_AUDIO_PACKET] __attribute__((aligned(64)));
 struct Hook { unsigned nid, modern, target, trampoline[5]; void *replacement, *original; };
-static struct Hook hooks[15];
+static struct Hook hooks[16];
+static unsigned standard_rate = PG_AUDIO_RATE;
 static int (*rest_length)(int);
 static unsigned ticks(void)
 {
@@ -48,7 +49,7 @@ static int reserve_hook(int ch, int frames, int format)
 {
     int result = ((int (*)(int,int,int))hooks[0].original)(ch,frames,format);
     if (result >= 0 && result < 8) channels[result] = (struct Channel){frames,
-        format == PSP_AUDIO_FORMAT_MONO ? 1 : 2, PG_AUDIO_RATE, 32768, 32768, -1};
+        format == PSP_AUDIO_FORMAT_MONO ? 1 : 2, standard_rate, 32768, 32768, -1};
     return result;
 }
 static int release_hook(int ch)
@@ -134,6 +135,15 @@ static int output2_length_hook(int frames)
     return result;
 }
 static int output2_output_hook(int vol,void *buf) { return src_output(14,vol,buf); }
+static int frequency_hook(int rate)
+{
+    int result = ((int (*)(int))hooks[15].original)(rate);
+    if (result >= 0 && (rate == 44100 || rate == 48000)) {
+        standard_rate = rate;
+        for (unsigned i = 0; i < 8; ++i) channels[i].rate = rate;
+    }
+    return result;
+}
 static unsigned find(unsigned nid,unsigned modern)
 {
     unsigned addr = sctrlHENFindFunction("sceAudio_Driver", "sceAudio", nid);
@@ -165,10 +175,11 @@ static int install(void)
         {0xe0727056,0xac81de4f,0,{0},src_output_hook,NULL},
         {0x01562ba3,0,0,{0},output2_reserve_hook,NULL},
         {0x63f2889c,0,0,{0},output2_length_hook,NULL},
-        {0x2d53f36e,0,0,{0},output2_output_hook,NULL}
+        {0x2d53f36e,0,0,{0},output2_output_hook,NULL},
+        {0xa2beaa6c,0x4a0fe97d,0,{0},frequency_hook,NULL}
     };
     memcpy(hooks, definitions, sizeof(hooks));
-    for (unsigned i = 0; i < 15; ++i) {
+    for (unsigned i = 0; i < 16; ++i) {
         struct Hook *h = &hooks[i];
         h->target = find(h->nid,h->modern);
         if (!h->target) { if (i < 12) return 0; continue; }
@@ -185,7 +196,7 @@ static int install(void)
         h->trampoline[4] = 0;
     }
     int interrupt = pspSdkDisableInterrupts();
-    for (unsigned i = 0; i < 15; ++i) {
+    for (unsigned i = 0; i < 16; ++i) {
         struct Hook *h = &hooks[i];
         if (!h->target) continue;
         h->original = h->trampoline;
@@ -247,7 +258,7 @@ void gateway_audio_stop(void)
         sceKernelWaitThreadEnd(worker,NULL); sceKernelDeleteThread(worker); worker = -1;
     }
     int interrupt = pspSdkDisableInterrupts();
-    for (unsigned i = 0; i < 15; ++i) {
+    for (unsigned i = 0; i < 16; ++i) {
         struct Hook *h = &hooks[i];
         if (!h->original) continue;
         _sw(h->trampoline[0],h->target); _sw(h->trampoline[1],h->target + 4);
