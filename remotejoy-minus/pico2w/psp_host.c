@@ -5,8 +5,10 @@
 #include "gateway_wire.h"
 #include "usbnet_host.h"
 #include "gateway_control.h"
+#include "gateway_audio.h"
 #include "btstack_run_loop.h"
 #include "pico/stdlib.h"
+#include "pico/cyw43_arch.h"
 #include "tusb.h"
 #include "remotejoy_minus_protocol.h"
 #include "controller_platform.h"
@@ -35,7 +37,7 @@ struct AimState { bool active; bool offscreen; uint16_t x, y; };
 static uint8_t g_device_desc[18];
 static uint8_t g_config_desc[CONFIG_TOTAL_MAX];
 static uint8_t g_xfer_buf[64] TU_ATTR_ALIGNED(4);
-static uint8_t g_cmd_buf[64] TU_ATTR_ALIGNED(4);
+static uint8_t g_cmd_buf[PG_AUDIO_PACKET] TU_ATTR_ALIGNED(4);
 static tusb_desc_endpoint_t g_in_desc, g_cmd_desc, g_async_desc;
 static struct Endpoints g_eps;
 static struct Event g_queue[EVENT_QUEUE_SIZE];
@@ -71,6 +73,7 @@ static void reset_host(void)
 {
     gw_usbnet_reset();
     gw_config_reset();
+    gw_audio_usb_reset();
     memset(&g_eps, 0, sizeof(g_eps));
     memset(&g_in_desc, 0, sizeof(g_in_desc));
     memset(&g_cmd_desc, 0, sizeof(g_cmd_desc));
@@ -277,17 +280,25 @@ static void hello_response_sent(tuh_xfer_t *xfer)
 
 static void context_response_sent(tuh_xfer_t *xfer)
 {
-    (void)xfer;
+    if (g_handshake_complete && xfer->daddr == g_daddr && xfer->result == XFER_RESULT_SUCCESS)
+        submit(g_eps.bulk_in, g_cmd_buf, sizeof(g_cmd_buf), context_read);
 }
 
 static void context_read(tuh_xfer_t *xfer)
 {
-    if (xfer->result != XFER_RESULT_SUCCESS || xfer->actual_len < HOSTFS_CMD_SIZE ||
-        le32(g_cmd_buf) != RJM_HOSTFS_MAGIC || le32(g_cmd_buf + 4) != RJM_HOSTFS_CMD_CONTEXT)
-        return;
-    uint32_t context = le32(g_cmd_buf + 8);
-    rjm_controller_set_pops_context((context & RJM_CONTEXT_POPS) != 0);
-    size_t length = rjm_build_hostfs_response(g_cmd_buf, RJM_HOSTFS_CMD_CONTEXT, context);
+    if (!g_handshake_complete || xfer->daddr != g_daddr ||
+        xfer->result != XFER_RESULT_SUCCESS || xfer->actual_len < HOSTFS_CMD_SIZE ||
+        le32(g_cmd_buf) != RJM_HOSTFS_MAGIC) return;
+    uint32_t command = le32(g_cmd_buf + 4), value;
+    if (command == RJM_HOSTFS_CMD_CONTEXT && xfer->actual_len == HOSTFS_CMD_SIZE) {
+        value = le32(g_cmd_buf + 8);
+        rjm_controller_set_pops_context((value & RJM_CONTEXT_POPS) != 0);
+    } else if (command == PG_AUDIO_COMMAND) {
+        cyw43_arch_lwip_begin();
+        value = gw_audio_receive(g_cmd_buf, xfer->actual_len);
+        cyw43_arch_lwip_end();
+    } else return;
+    size_t length = rjm_build_hostfs_response(g_cmd_buf, command, value);
     submit(g_eps.bulk_cmd, g_cmd_buf, (uint16_t)length, context_response_sent);
 }
 
@@ -298,7 +309,7 @@ static void hello_read(tuh_xfer_t *xfer)
         le32(g_xfer_buf) != RJM_HOSTFS_MAGIC || le32(g_xfer_buf + 4) != RJM_HOSTFS_CMD_HELLO ||
         le32(g_xfer_buf + 8) != 0) { g_status = "HostFS応答エラー"; return; }
     size_t length = rjm_build_hostfs_response(g_xfer_buf, RJM_HOSTFS_CMD_HELLO,
-                                               RJM_HOSTFS_CAP_CONTEXT);
+                                               RJM_HOSTFS_CAP_CONTEXT | PG_AUDIO_CAPABILITY);
     submit(g_eps.bulk_cmd, g_xfer_buf, (uint16_t)length, hello_response_sent);
 }
 

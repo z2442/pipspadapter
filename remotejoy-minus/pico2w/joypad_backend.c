@@ -1,5 +1,6 @@
 #include "joypad_backend.h"
 #include "gateway_control.h"
+#include "gateway_audio.h"
 
 #include <string.h>
 
@@ -145,7 +146,12 @@ static void remap_players(void)
 static void update_scan_state(void)
 {
     struct RjmPortalSlot slots[2];
-    bool explicit_scan = rjm_portal_pairing_slot() >= 0 || gw_bt_scan_requested();
+    bool explicit_scan = rjm_portal_pairing_slot() >= 0 || gw_bt_scan_requested() || gw_audio_scanning();
+    if (!explicit_scan && gw_audio_radio_busy()) {
+        btstack_host_suppress_scan(true);
+        btstack_host_stop_scan();
+        return;
+    }
     bool needs_scan = explicit_scan;
     rjm_portal_get_slots(slots);
     for (int i = 0; i < 2 && !needs_scan; ++i) {

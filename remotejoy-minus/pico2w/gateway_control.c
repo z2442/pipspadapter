@@ -1,4 +1,5 @@
 #include "gateway_control.h"
+#include "gateway_audio.h"
 #include "bt/btstack/btstack_host.h"
 #include "btstack.h"
 #include "config_portal.h"
@@ -52,6 +53,7 @@ static void hci_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
     int8_t rssi = 0;
     if (p[0] == GAP_EVENT_INQUIRY_RESULT && n >= 27)
     {
+        if (((gap_event_inquiry_result_get_class_of_device(p) >> 8) & 31) == 4) return;
         gap_event_inquiry_result_get_bd_addr(p, address);
         rssi = (int8_t)gap_event_inquiry_result_get_rssi(p);
         if (gap_event_inquiry_result_get_name_available(p))
@@ -114,12 +116,14 @@ static void hci_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
 static uint16_t execute(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *out, uint16_t *size)
 {
     *size = 0;
+    if (cmd >= PG_AUDIO_STATUS && cmd <= PG_AUDIO_CANCEL)
+        return gw_audio_command(cmd, p, n, out, size);
     switch (cmd)
     {
     case PG_VERSION_GET:
         if (n)
             return PG_INVALID;
-        memcpy(out, "Pico Gateway 1.4", 16);
+        memcpy(out, "Pico Gateway 1.5", 16);
         *size = 16;
         return PG_OK;
     case PG_STATUS:
@@ -228,11 +232,12 @@ static uint16_t execute(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *out,
     case PG_BT_SCAN:
         if (n)
             return PG_INVALID;
-        if (gw_bt_scan_requested() || rjm_portal_pairing_slot() >= 0)
+        if (gw_bt_scan_requested() || gw_audio_scanning() || gw_audio_radio_busy() || rjm_portal_pairing_slot() >= 0)
             return PG_BUSY;
         bt_count = 0;
         memset(bt_results, 0, sizeof(bt_results));
         bt_deadline = to_ms_since_boot(get_absolute_time()) + 20000;
+        btstack_host_suppress_scan(false);
         btstack_host_start_timed_scan(20000);
         return PG_OK;
     case PG_BT_RESULT:
@@ -248,6 +253,7 @@ static uint16_t execute(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *out,
     case PG_BT_PAIR:
         if ((n != 1 && n != 7) || p[0] > 1)
             return PG_INVALID;
+        if (n == 7 && rjm_bt_external_device(p + 1)) return PG_INVALID;
         memset(pairing_address, 0, 6);
         if (n == 7)
             memcpy(pairing_address, p + 1, 6);

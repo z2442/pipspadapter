@@ -4,7 +4,7 @@ OBJS = main.o remotejoy_minus.o rjm_log.o kmode.o pops_hook.o impose_stub.o expo
 USE_KERNEL_LIBS = 1
 RJM_GATEWAY ?= 0
 ifneq ($(RJM_GATEWAY),0)
-OBJS += gateway_usbnet.o gateway_net.o gateway_config.o gateway_protocol.o
+OBJS += gateway_usbnet.o gateway_net.o gateway_config.o gateway_protocol.o gateway_audio.o gateway_audio_mixer.o
 # USBNet's imports use the upstream CFW NID compatibility mode.
 PSP_FW_VERSION = 271
 endif
@@ -53,14 +53,14 @@ CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 LIBDIR =
 EXTRA_CLEAN = clean-optional-objects
-LIBS = -lpspusb_driver -lpspusbbus_driver -lpspctrl_driver -lpsppower_driver -lpspsystemctrl_kernel
+LIBS = -lgcc -lpspusb_driver -lpspusbbus_driver -lpspctrl_driver -lpsppower_driver -lpspsystemctrl_kernel
 
 PSPSDK=$(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build_prx.mak
 
 .PHONY: clean-optional-objects
 clean-optional-objects:
-	rm -f pops_aim.o gateway_usbnet.o gateway_net.o gateway_config.o gateway_protocol.o
+	rm -f pops_aim.o gateway_usbnet.o gateway_net.o gateway_config.o gateway_protocol.o gateway_audio.o gateway_audio_mixer.o
 
 main.o pops_aim.o: psp_sdk_compat.h
 remotejoy_minus.o gateway_usbnet.o: gateway_usbnet.h
@@ -68,4 +68,7 @@ gateway_usbnet.o gateway_net.o: usbnet.h
 
 gateway_config.o: gateway_config.h ../shared/gateway_protocol.h
 gateway_protocol.o: ../shared/gateway_protocol.c ../shared/gateway_protocol.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+gateway_audio_mixer.o: ../shared/gateway_audio.c ../shared/gateway_audio.h
 	$(CC) $(CFLAGS) -c $< -o $@

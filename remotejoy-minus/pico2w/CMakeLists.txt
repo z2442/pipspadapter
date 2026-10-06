@@ -45,6 +45,8 @@ add_executable(remotejoy_minus_pico2w
     gateway_network.c
     gateway_wifi.c
     gateway_control.c
+    gateway_audio.c
+    ../../shared/gateway_audio.c
     ../../shared/gateway_protocol.c
     third_party/pico-examples/access_point/dhcpserver.c
     third_party/pico-examples/access_point/dnsserver.c
@@ -93,6 +95,7 @@ target_link_libraries(remotejoy_minus_pico2w PRIVATE
     pico_lwip_core
     pico_btstack_ble
     pico_btstack_classic
+    pico_btstack_sbc_encoder
     pico_btstack_cyw43
     hardware_pwm
     tinyusb_host

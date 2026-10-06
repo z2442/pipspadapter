@@ -1486,6 +1486,26 @@ static void sdp_query_vid_pid_callback(uint8_t packet_type, uint16_t channel, ui
 // HCI EVENT HANDLER
 // ============================================================================
 
+/* Optional platform owner for non-HID Classic profiles (e.g. A2DP). */
+extern bool rjm_bt_external_device(const uint8_t *address) __attribute__((weak));
+static bool external_profile_event(uint8_t *packet)
+{
+    if (!rjm_bt_external_device) return false;
+    bd_addr_t address;
+    switch (hci_event_packet_get_type(packet)) {
+        case HCI_EVENT_CONNECTION_REQUEST:
+            hci_event_connection_request_get_bd_addr(packet, address); break;
+        case HCI_EVENT_CONNECTION_COMPLETE:
+            hci_event_connection_complete_get_bd_addr(packet, address); break;
+        case HCI_EVENT_PIN_CODE_REQUEST:
+            hci_event_pin_code_request_get_bd_addr(packet, address); break;
+        case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE:
+            hci_event_remote_name_request_complete_get_bd_addr(packet, address); break;
+        default: return false;
+    }
+    return rjm_bt_external_device(address);
+}
+
 static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
 {
     UNUSED(channel);
@@ -1493,6 +1513,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
 
     if (packet_type != HCI_EVENT_PACKET) return;
 
+    if (external_profile_event(packet)) return;
     uint8_t event_type = hci_event_packet_get_type(packet);
 
     // Debug: log key HCI events to debug Wiimote reconnection

@@ -25,6 +25,14 @@ enum PgCommand
     PG_BT_FORGET = 0x23,
     PG_BT_ASSIGN = 0x24,
     PG_BT_CANCEL = 0x25,
+    PG_AUDIO_STATUS = 0x40,
+    PG_AUDIO_SCAN = 0x41,
+    PG_AUDIO_RESULT = 0x42,
+    PG_AUDIO_PAIR = 0x43,
+    PG_AUDIO_FORGET = 0x44,
+    PG_AUDIO_ROUTE_SET = 0x45,
+    PG_AUDIO_VOLUME = 0x46,
+    PG_AUDIO_CANCEL = 0x47,
     PG_SAVE = 0x30,
     PG_REBOOT = 0x31
 };

@@ -17,6 +17,7 @@
 #if RJM_GATEWAY
 #include "gateway_usbnet.h"
 #include "gateway_config.h"
+#include "gateway_audio.h"
 #endif
 
 #define HOSTFSDRIVER_NAME "RemoteJoyMinusUSB"
@@ -125,6 +126,9 @@ static struct UsbdDeviceReq g_async_req;
 static struct AsyncEndpoint g_async_endp;
 static int g_usb_started;
 static int g_usb_ready;
+#if RJM_GATEWAY
+static int g_audio_supported;
+#endif
 static int g_is_pops_context;
 static unsigned char g_transfer_buf[64 * 1024] __attribute__((aligned(64)));
 static unsigned char g_async_buf[512] __attribute__((aligned(64)));
@@ -431,6 +435,34 @@ static int command_xchg(void *outcmd, int outcmdlen, void *incmd, int incmdlen)
 	return ret;
 }
 
+#if RJM_GATEWAY
+int rjmUsbAudioSupported(void) { return g_usb_ready && g_audio_supported; }
+int rjmUsbAudioExchange(void *packet, unsigned length, unsigned *flags)
+{
+    static unsigned char reply[64] __attribute__((aligned(64)));
+    SceUInt timeout = 10000;
+    int result = 0;
+    if (!rjmUsbAudioSupported() || sceKernelWaitSema(g_bus_sema,1,&timeout) < 0) return 0;
+    /* Arm the acknowledgement first; all waits are bounded for detach/unload. */
+    if (set_bulkout_req(reply,12) < 0 || set_bulkin_req(packet,length) < 0) goto cancel;
+    timeout = 40000;
+    if (sceKernelWaitEventFlag(g_trans_event,USB_TRANSEVENT_BULKIN_DONE,
+        PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR,NULL,&timeout) < 0 ||
+        g_bulkin_req.retcode || g_bulkin_req.recvsize != length) goto cancel;
+    timeout = 40000;
+    if (sceKernelWaitEventFlag(g_trans_event,USB_TRANSEVENT_BULKOUT_DONE,
+        PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR,NULL,&timeout) < 0 ||
+        g_bulkout_req.retcode || g_bulkout_req.recvsize != 12) goto cancel;
+    sceKernelDcacheInvalidateRange(reply,sizeof(reply));
+    if (*(unsigned *)reply != HOSTFS_MAGIC || *(unsigned *)(reply + 4) != 0x8ffc0002u) goto cancel;
+    *flags = *(unsigned *)(reply + 8); result = 1; goto done;
+cancel:
+    g_sceUsbbdReqCancelAll(&g_endp[1]); g_sceUsbbdReqCancelAll(&g_endp[2]);
+done:
+    sceKernelSignalSema(g_bus_sema,1); return result;
+}
+#endif
+
 static int send_hello_cmd(void)
 {
 	struct HostFsCmd cmd;
@@ -448,6 +480,9 @@ static int send_hello_cmd(void)
 		rjmLogText("usb hello xchg failed\n");
 		return 0;
 	}
+#if RJM_GATEWAY
+    g_audio_supported = (resp.extralen & 2) != 0;
+#endif
 	rjmLogHex("usb hello resp extralen ", resp.extralen);
 	rjmLogHex("usb context is_pops ", g_is_pops_context);
 
@@ -792,6 +827,7 @@ int rjmUsbStart(void)
 	}
 	/* Keep offline configuration available even if Sony networking hooks failed. */
 	gateway_usb_autoconnect(0);
+    gateway_audio_start();
 #endif
 	ret = g_sceUsbActivate(HOSTFSDRIVER_PID);
 	rjmLogHex("sceUsbActivate ", ret);
@@ -810,6 +846,7 @@ int rjmUsbStop(void)
 		g_sceUsbDeactivate(HOSTFSDRIVER_PID);
 	}
 #if RJM_GATEWAY
+    gateway_audio_stop();
 	gateway_config_stop();
 	gateway_usbnet_stop();
 	gateway_usb_autoconnect(1);
@@ -827,6 +864,9 @@ void rjmUsbShutdown(void)
 
 	rjmLogText("usb_shutdown begin\n");
 	g_usb_ready = 0;
+#if RJM_GATEWAY
+    gateway_audio_stop();
+#endif
 	if(g_async_event >= 0)
 	{
 		rjmLogText("usb_shutdown wake async\n");
@@ -920,6 +960,9 @@ int rjmUsbSuspend(void)
 		return -1;
 	}
 	g_usb_ready = 0;
+#if RJM_GATEWAY
+    gateway_audio_stop();
+#endif
 	if(g_async_event >= 0)
 	{
 		sceKernelSetEventFlag(g_async_event, 1 << RJM_ASYNC_JOY);
