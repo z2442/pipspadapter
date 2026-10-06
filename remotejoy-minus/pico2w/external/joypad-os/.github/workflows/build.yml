@@ -1,0 +1,789 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump_version:
+        description: 'Bump version and create release'
+        required: false
+        default: 'none'
+        type: choice
+        options:
+          - none
+          - patch
+          - minor
+          - major
+
+jobs:
+  # Build RP2040/RP2350 apps in parallel using matrix (Docker + pico-sdk)
+  build-rpi:
+    needs: check-version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          - usb2pce_kb2040
+          - usb2gc_kb2040
+          - usb2gc_rp2040zero
+          - usb2nuon_kb2040
+          - usb2dc_kb2040
+          - usb2dc_rp2040zero
+          - usb2neogeo_kb2040
+          - usb2neogeo_pico
+          - usb2neogeo_rp2040zero
+          - n642dc_kb2040
+          - usb23do_rp2040zero
+          - usb2uart_kb2040
+          - usb2usb_pico
+          - usb2usb_pico_w
+          - usb2usb_pico2_w
+          - usb2usb_feather_rp2040
+          - usb2usb_feather_rp2040_usb_host
+          - usb2usb_rp2040zero
+          - usb2usb_rp2350usba
+          - bt2usb_pico_w
+          - bt2usb_pico2_w
+          - bt2usb_waveshare_rp2350b_plus_w
+          - bt2n64_pico_w
+          - bt2n64_pico2_w
+          - btusb2usb_pico_w
+          - btusb2usb_pico2_w
+          - snes2usb_kb2040
+          - n642usb_kb2040
+          - bt2nuon_pico_w
+          - bt2nuon_pico2_w
+          - n642nuon_pico
+          - nes2usb_pico_w
+          - gc2usb_kb2040
+          - gc2usb_rp2040zero
+          - gc2usb_pico
+          - jag2usb_pico
+          - jag2usb_pico_w
+          - nes2usb_kb2040
+          - pce2usb_kb2040
+          - pce2usb_pico
+          - pce2usb_pico_w
+          - psx2usb_pico
+          - psx2usb_kb2040
+          - psx2usb_qtpy
+          - jvs2usb_rp2040zero
+          - neogeo2usb_kb2040
+          - neogeo2usb_rp2040zero
+          - wii2usb_kb2040
+          - wii2gc_kb2040
+          - bt2wiiext_pico_w
+          - bt2gc_pico_w
+          - bt2gc_pico2_w
+          - controller_fisherprice_v1_kb2040
+          - controller_fisherprice_v2_kb2040
+          - controller_alpakka_pico
+          - controller_btusb_pico_w
+          - controller_btusb_pico2_w
+          - controller_btusb_rp2040_abb
+          - lodgenet2usb_pico
+          - lodgenet2usb_pico2
+          - lodgenet2n64_pico
+          - lodgenet2gc_pico
+
+    steps:
+      - name: Checkout code with submodules
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-version.outputs.sha }}
+          token: ${{ secrets.JOYBOT_PAT || secrets.GITHUB_TOKEN }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and cache Docker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          load: true
+          tags: joypad:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Get commit hash
+        id: commit
+        run: echo "hash=$(echo ${{ needs.check-version.outputs.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+
+      - name: Build ${{ matrix.app }}
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:/workspace \
+            -w /workspace \
+            -e GIT_COMMIT=${{ steps.commit.outputs.hash }} \
+            joypad:latest /bin/bash -c "make ${{ matrix.app }}"
+
+          sudo chown -R $(id -u):$(id -g) releases/
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.app }}
+          path: releases/*.uf2
+          if-no-files-found: error
+          retention-days: 1
+
+  # Build ESP32 targets (separate job — needs ESP-IDF toolchain)
+  build-esp:
+    name: build-esp (${{ matrix.app }})
+    needs: check-version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: bt2usb_esp32s3
+            idf_target: esp32s3
+            board: xiao_esp32s3
+            config_app: bt2usb
+            bin_name: bt2usb
+            uf2_family: "0xc47e5767"
+          - app: controller_btusb_feather_esp32s3
+            idf_target: esp32s3
+            board: feather_esp32s3
+            config_app: controller_btusb
+            bin_name: controller_btusb
+            uf2_family: "0xc47e5767"
+
+    steps:
+      - name: Checkout code with submodules
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-version.outputs.sha }}
+          token: ${{ secrets.JOYBOT_PAT || secrets.GITHUB_TOKEN }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Get commit hash
+        id: commit
+        run: echo "hash=$(echo ${{ needs.check-version.outputs.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+
+      - name: Build ${{ matrix.app }}
+        run: |
+          # Compose SDKCONFIG_DEFAULTS so esp/sdkconfig.board.<board> overlays sdkconfig.defaults
+          SDKCFG="sdkconfig.defaults"
+          if [ -f "esp/sdkconfig.board.${{ matrix.board }}" ]; then
+            SDKCFG="$SDKCFG;sdkconfig.board.${{ matrix.board }}"
+          fi
+          docker run --rm \
+            -v ${{ github.workspace }}:/workspace \
+            -w /workspace/esp \
+            espressif/idf:v6.0-beta2 \
+            bash -c "SDKCONFIG_DEFAULTS='$SDKCFG' idf.py -DCONFIG_APP=${{ matrix.config_app }} -DCONFIG_BOARD=${{ matrix.board }} build"
+
+          sudo chown -R $(id -u):$(id -g) esp/build/
+
+      - name: Generate UF2
+        run: |
+          mkdir -p releases
+          python3 esp/tools/uf2conv.py esp/build/joypad_${{ matrix.bin_name }}.bin \
+            --base 0 --family ${{ matrix.uf2_family }} \
+            --output releases/joypad_${{ steps.commit.outputs.hash }}_${{ matrix.app }}.uf2 \
+            --convert
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.app }}
+          path: releases/*.uf2
+          if-no-files-found: error
+          retention-days: 1
+
+  # Build nRF52840 targets (separate job — needs nRF Connect SDK)
+  build-nrf:
+    name: build-nrf (${{ matrix.app }})
+    needs: check-version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - app: bt2usb_seeed_xiao_nrf52840
+            board: xiao_ble
+            app_type: bt2usb
+          - app: bt2usb_feather_nrf52840
+            board: adafruit_feather_nrf52840
+            app_type: bt2usb
+          - app: usb2usb_feather_nrf52840_max3421
+            board: adafruit_feather_nrf52840
+            app_type: usb2usb
+          - app: btusb2usb_feather_nrf52840
+            board: adafruit_feather_nrf52840
+            app_type: btusb2usb
+          - app: controller_btusb_feather_nrf52840
+            board: adafruit_feather_nrf52840
+            app_type: controller_btusb
+          - app: controller_btusb_seeed_xiao_nrf52840
+            board: xiao_ble
+            app_type: controller_btusb
+
+    steps:
+      - name: Checkout code with submodules
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.check-version.outputs.sha }}
+          token: ${{ secrets.JOYBOT_PAT || secrets.GITHUB_TOKEN }}
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install west
+        run: |
+          pip3 install west
+
+      - name: Cache nRF Connect SDK
+        uses: actions/cache@v4
+        id: ncs-cache
+        with:
+          path: |
+            nrf/.west
+            nrf/nrf
+            nrf/zephyr
+            nrf/modules
+            nrf/bootloader
+            nrf/tools
+            nrf/nrfxlib
+            nrf/test
+          key: ncs-v3.1.0-${{ runner.os }}
+
+      - name: Initialize nRF Connect SDK
+        if: steps.ncs-cache.outputs.cache-hit != 'true'
+        working-directory: nrf
+        run: |
+          west init -m https://github.com/nrfconnect/sdk-nrf.git --mr v3.1.0
+          west update --narrow -o=--depth=1
+
+      - name: Install Python dependencies
+        working-directory: nrf
+        run: |
+          pip3 install -r zephyr/scripts/requirements.txt
+
+      - name: Install Zephyr SDK
+        run: |
+          wget -q https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v0.17.0/zephyr-sdk-0.17.0_linux-x86_64_minimal.tar.xz
+          tar xf zephyr-sdk-0.17.0_linux-x86_64_minimal.tar.xz -C /opt/
+          /opt/zephyr-sdk-0.17.0/setup.sh -t arm-zephyr-eabi -c
+          echo "ZEPHYR_SDK_INSTALL_DIR=/opt/zephyr-sdk-0.17.0" >> $GITHUB_ENV
+
+      - name: Get commit hash
+        id: commit
+        run: echo "hash=$(echo ${{ needs.check-version.outputs.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+
+      - name: Build ${{ matrix.app }}
+        working-directory: nrf
+        run: |
+          west build -b ${{ matrix.board }} . --pristine=always -- \
+            -DAPP_TYPE=${{ matrix.app_type }} \
+            $([ -f boards/${{ matrix.board }}.overlay ] && echo "-DDTC_OVERLAY_FILE=$(pwd)/boards/${{ matrix.board }}.overlay") \
+            $(EXTRA=""; \
+              [ -f boards/${{ matrix.board }}.conf ] && EXTRA="$(pwd)/boards/${{ matrix.board }}.conf"; \
+              [ -f prj_${{ matrix.app_type }}.conf ] && { [ -n "$EXTRA" ] && EXTRA="$EXTRA;$(pwd)/prj_${{ matrix.app_type }}.conf" || EXTRA="$(pwd)/prj_${{ matrix.app_type }}.conf"; }; \
+              [ -n "$EXTRA" ] && echo "-DEXTRA_CONF_FILE=$EXTRA")
+
+      - name: Copy firmware
+        run: |
+          mkdir -p releases
+          cp nrf/build/nrf/zephyr/zephyr.uf2 \
+            releases/joypad_${{ steps.commit.outputs.hash }}_${{ matrix.app }}.uf2
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.app }}
+          path: releases/*.uf2
+          if-no-files-found: error
+          retention-days: 1
+
+  # Collect all artifacts and create combined release package
+  collect:
+    needs: [check-version, build-rpi, build-esp, build-nrf]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          path: artifacts/
+          merge-multiple: true
+
+      - name: Get commit hash
+        id: commit
+        run: echo "hash=$(echo ${{ needs.check-version.outputs.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+
+      - name: Organize artifacts
+        run: |
+          mkdir -p releases organized
+          mv artifacts/*.uf2 releases/
+
+          # Known board suffixes (order matters - check longer suffixes first)
+          BOARDS="feather_esp32s3 esp32s3 seeed_xiao_nrf52840 feather_nrf52840_max3421 feather_nrf52840 pico2_w pico2 pico_w rp2040_abb rp2040zero rp2350usba kb2040 feather_rp2040_usb_host_max3421 feather_rp2040_usb_host feather_rp2040_max3421 feather_rp2040 feather pico macropad"
+
+          for file in releases/joypad_*.uf2; do
+            if [ -f "$file" ]; then
+              basename=$(basename "$file" .uf2)
+              app_board=${basename#joypad_*_}
+
+              app="$app_board"
+              for board in $BOARDS; do
+                if [[ "$app_board" == *"_${board}" ]]; then
+                  app=${app_board%_${board}}
+                  break
+                fi
+              done
+
+              mkdir -p "organized/${app}"
+              cp "$file" "organized/${app}/"
+            fi
+          done
+
+          echo "Built firmware:"
+          ls -lh releases/*.uf2
+
+      # Upload organized artifacts by app
+      - name: Upload usb2pce
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_usb2pce
+          path: organized/usb2pce/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload usb2gc
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_usb2gc
+          path: organized/usb2gc/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload usb2nuon
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_usb2nuon
+          path: organized/usb2nuon/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload usb2dc
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_usb2dc
+          path: organized/usb2dc/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload usb2neogeo
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_usb2neogeo
+          path: organized/usb2neogeo/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload n642dc
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_n642dc
+          path: organized/n642dc/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload usb23do
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_usb23do
+          path: organized/usb23do/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload usb2uart
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_usb2uart
+          path: organized/usb2uart/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload usb2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_usb2usb
+          path: organized/usb2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload bt2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_bt2usb
+          path: organized/bt2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload bt2n64
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_bt2n64
+          path: organized/bt2n64/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload bt2nuon
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_bt2nuon
+          path: organized/bt2nuon/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload n642nuon
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_n642nuon
+          path: organized/n642nuon/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload btusb2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_btusb2usb
+          path: organized/btusb2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload snes2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_snes2usb
+          path: organized/snes2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload n642usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_n642usb
+          path: organized/n642usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload gc2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_gc2usb
+          path: organized/gc2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload lodgenet2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_lodgenet2usb
+          path: organized/lodgenet2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload lodgenet2n64
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_lodgenet2n64
+          path: organized/lodgenet2n64/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload lodgenet2gc
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_lodgenet2gc
+          path: organized/lodgenet2gc/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload nes2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_nes2usb
+          path: organized/nes2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload pce2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_pce2usb
+          path: organized/pce2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload jvs2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_jvs2usb
+          path: organized/jvs2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload neogeo2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_neogeo2usb
+          path: organized/neogeo2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload wii2usb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_wii2usb
+          path: organized/wii2usb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload wii2gc
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_wii2gc
+          path: organized/wii2gc/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload bt2wiiext
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_bt2wiiext
+          path: organized/bt2wiiext/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload bt2gc
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_bt2gc
+          path: organized/bt2gc/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload controllers
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_controllers
+          path: |
+            organized/controller_fisherprice_v1/*.uf2
+            organized/controller_fisherprice_v2/*.uf2
+            organized/controller_alpakka/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload controller_btusb
+        uses: actions/upload-artifact@v4
+        with:
+          name: joypad_${{ steps.commit.outputs.hash }}_controller_btusb
+          path: organized/controller_btusb/*.uf2
+          if-no-files-found: ignore
+
+      - name: Upload release-firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-firmware
+          path: releases/*.uf2
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Delete intermediate artifacts
+        uses: geekyeggo/delete-artifact@v5
+        with:
+          name: firmware-*
+
+      - name: Build summary
+        run: |
+          echo "### ✅ Build Complete" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Commit:** \`${{ steps.commit.outputs.hash }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Built firmware:**" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          ls -lh releases/*.uf2 >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+
+  # Resolve the version to build, bumping it first on a manual release trigger.
+  #
+  # This job MUST run before the build jobs. When CI bumps VERSION it creates a
+  # new commit, and the build jobs have to check that commit out — otherwise they
+  # compile the pre-bump tree and every UF2 self-reports the OLD version through
+  # JOYPAD_VERSION (CDC `INFO`, the boot banner, and the USB bcdDevice derived in
+  # src/CMakeLists.txt). That is exactly what shipped: the v2.3.0 assets report
+  # 2.2.0 and the v2.4.0 assets report 2.3.0.
+  check-version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      should_release: ${{ steps.check.outputs.should_release }}
+      sha: ${{ steps.resolve.outputs.sha }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # JOYBOT_PAT is what pushes the bump commit, but it is empty for a
+          # fork pull request. Fall back so checkout still works there; the
+          # bump steps are event-guarded and never run on that path anyway.
+          token: ${{ secrets.JOYBOT_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Bump version (if requested)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bump_version != 'none'
+        id: bump
+        run: |
+          CURRENT_VERSION=$(cat VERSION | tr -d '[:space:]')
+          echo "Current version: $CURRENT_VERSION"
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT_VERSION"
+
+          case "${{ github.event.inputs.bump_version }}" in
+            patch)
+              PATCH=$((PATCH + 1))
+              ;;
+            minor)
+              MINOR=$((MINOR + 1))
+              PATCH=0
+              ;;
+            major)
+              MAJOR=$((MAJOR + 1))
+              MINOR=0
+              PATCH=0
+              ;;
+          esac
+
+          NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          echo "New version: $NEW_VERSION"
+          echo "$NEW_VERSION" > VERSION
+          echo "new_version=$NEW_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Commit and push version bump
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bump_version != 'none'
+        id: commit_bump
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "Bump version to ${{ steps.bump.outputs.new_version }}"
+          file_pattern: VERSION
+          commit_user_name: Joybot
+          commit_user_email: joy@joypad.ai
+          commit_author: Joybot <joy@joypad.ai>
+        env:
+          GITHUB_TOKEN: ${{ secrets.JOYBOT_PAT }}
+
+      - name: Read VERSION file
+        id: version
+        run: |
+          VERSION=$(cat VERSION | tr -d '[:space:]')
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "📦 Current VERSION: ${VERSION}"
+
+      # The commit the build jobs must check out. When the bump ran, that is the
+      # bump commit (which github.sha predates); otherwise the triggering commit.
+      - name: Resolve build ref
+        id: resolve
+        run: |
+          SHA="${{ steps.commit_bump.outputs.commit_hash }}"
+          if [ -z "$SHA" ]; then
+            SHA="${{ github.sha }}"
+            echo "🔗 No version bump — building ${SHA}"
+          else
+            echo "🔗 Version bumped — building the bump commit ${SHA}"
+          fi
+          echo "sha=${SHA}" >> $GITHUB_OUTPUT
+
+          # Guard the whole point of this job: the tree the builds will compile
+          # must carry the version we are about to release.
+          REF_VERSION=$(git show "${SHA}:VERSION" | tr -d '[:space:]')
+          if [ "$REF_VERSION" != "${{ steps.version.outputs.version }}" ]; then
+            echo "::error::Build ref ${SHA} has VERSION ${REF_VERSION}, expected ${{ steps.version.outputs.version }}"
+            exit 1
+          fi
+          echo "✅ ${SHA} carries VERSION ${REF_VERSION}"
+
+      - name: Check if should create release
+        id: check
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+
+          # A release is only ever cut from a manual dispatch. check-version now
+          # runs on push too (the build jobs need its ref), so without this guard
+          # an ordinary push to main with an untagged VERSION would publish one.
+          if [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "⏭️  Not a manual dispatch — no release"
+            echo "should_release=false" >> $GITHUB_OUTPUT
+          elif git rev-parse "v${VERSION}" >/dev/null 2>&1; then
+            echo "⏭️  Version v${VERSION} already has a release"
+            echo "should_release=false" >> $GITHUB_OUTPUT
+          else
+            echo "✅ Version v${VERSION} does not have a release"
+            echo "should_release=true" >> $GITHUB_OUTPUT
+            echo "🚀 Will create release for v${VERSION}"
+          fi
+
+  # Create GitHub Release (only on manual trigger when version is new)
+  create-release:
+    needs: [collect, check-version]
+    if: github.event_name == 'workflow_dispatch' && needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-firmware
+          path: releases/
+
+      - name: Prepare release package
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          echo "📦 Preparing v${VERSION} release:"
+
+          cd releases
+          for file in joypad_*_*.uf2; do
+            if [ -f "$file" ]; then
+              temp="${file#joypad_}"
+              suffix="${temp#*_}"
+              newname="joypad_${VERSION}_${suffix}"
+              echo "Renaming: $file -> $newname"
+              mv "$file" "$newname"
+            fi
+          done
+
+          ls -lh *.uf2
+
+          sha256sum *.uf2 > checksums.txt
+          echo ""
+          echo "🔐 Checksums:"
+          cat checksums.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v${{ needs.check-version.outputs.version }}
+          name: Joypad v${{ needs.check-version.outputs.version }}
+          body: |
+            📋 **See [CHANGELOG.md](https://github.com/joypad-ai/joypad-os/blob/main/CHANGELOG.md) for full release notes.**
+
+            ## Installation (RP2040)
+
+            1. Disconnect adapter from console and all USB devices
+            2. Hold BOOT button while connecting USB-C to computer
+               - For usb2gc: just connect USB-C (no BOOT button needed)
+            3. Drag & drop the `.uf2` file to the `RPI-RP2` drive
+            4. Drive will auto-eject when complete
+
+            ## Installation (ESP32-S3)
+
+            1. Double-tap reset to enter TinyUF2 mode (USB drive appears)
+            2. Drag & drop the `bt2usb_esp32s3.uf2` file to the drive
+            3. See [ESP32 docs](https://github.com/joypad-ai/joypad-os/blob/main/docs/platforms/esp32.md) for first-time TinyUF2 setup
+
+            ## Installation (nRF52840)
+
+            1. Double-tap reset to enter UF2 bootloader (USB drive appears)
+            2. Drag & drop the `.uf2` file to the drive (FTHR840BOOT, XIAO-SENSE, etc.)
+            3. See [nRF52840 docs](https://github.com/joypad-ai/joypad-os/blob/main/docs/platforms/nrf52840.md) for details
+          files: |
+            releases/*
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.JOYBOT_PAT }}
+
+      - name: Release Summary
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          echo "### ✅ Release v${VERSION} Created" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Version:** \`v${VERSION}\`" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "📦 **Release contents:**" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          ls -lh releases/ >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY

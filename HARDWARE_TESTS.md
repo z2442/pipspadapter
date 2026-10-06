@@ -1,0 +1,78 @@
+# PSP/Pico hardware qualification
+
+Builds and native tests are verified. On October 6 the user reported successful
+PSP USB connection/address assignment on last night's build. No agent-operated
+physical tests have been performed; the updated forwarding build still needs
+its Internet/coexistence qualification. Record PSP model, firmware/CFW, Pico firmware
+checksum, controller model, router security/channel and UART logs for each run.
+
+1. **Enumeration:** install the combined PRX alone, flash the UF2, use the
+   powered host topology in RemoteJoy's Pico README. Read UART0 GPIO0, 115200
+   baud, 3.3 V. Confirm three unique interfaces (`ff/01/ff`, `fd/00/00`,
+   `ff/50/01`) and `RemoteJoy handshake complete`. Record actual endpoints.
+2. **Offline configuration:** start Pico Gateway with no saved station, no PSP
+   network profile and no DHCP lease. Firmware/status/scan must work. Repeat
+   on a firmware where USBNet hooks fail to initialize: configuration should
+   still enumerate, while USBNet status remains unavailable.
+3. **Wi-Fi:** scan, select open and WPA2 personal networks, enter credentials
+   with OSK, observe joining/DHCP/connected and IP/gateway/DNS. Test wrong
+   password, missing AP, and router DHCP failure. There should be no credentials
+   in UART logs or status responses. Reboot and verify successful credentials
+   reconnect. Disconnect retains the record; forget removes it.
+4. **PSP address:** create/select `Hi-Speed USB`, security none, automatic IP/DNS.
+   PSP should receive `10.77.0.2/24`, gateway/DNS `10.77.0.1`. Verify ARP and
+   DHCP reply counters, local gateway ping with a PSP ping tool if available,
+   and the app's default Internet test (DNS, TCP, HTTP).
+5. **Sustained data/integrity:** on a PC on the same router, run
+   `python3 tests/serve_transfer.py --bind 0.0.0.0 --port 8080`. The fixture
+   prints the expected body size/hash. In the app's Internet Test screen use
+   Square to set `<PC-LAN-IP>:8080`, path `/test.bin`, then X. Compare exact
+   body length/hash. Repeat at least 100 times; failures or mismatches fail
+   this test. This optional PC fixture is only for qualification; normal
+   configuration and operation require no PC/browser.
+6. **Controller coexistence:** pair DS4/DualSense/supported controller from the
+   PSP app, verify buttons/analog throughout transfers, and compare USB event
+   maximum and report-processing counters at idle and load. Hold/release each
+   button during traffic to check for stuck states. Repeat with optional POPS
+   2P/GunCon build where applicable. Discovery should stop after pairing or
+   timeout; automatic scanning should stay off when a controller is active.
+7. **Controller management:** select a discovered address, pair into either
+   slot, swap assignments, forget an actively held controller. Controls must
+   release immediately on forgetting. Existing mapping profiles remain usable;
+   advanced button mapping continues through RemoteJoy's fallback web portal.
+8. **Recovery:** unplug/replug, suspend/resume PSP, restart router, force Wi-Fi
+   link loss, restart Pico, interrupt a config request and close/reopen the app.
+   Networking should resume after a successful station reconnect; old NAT
+   sessions are invalidated when the WAN IP or USB attachment changes.
+9. **Resource limits:** open more than eight TCP sessions/24 UDP mappings;
+   extra flows must drop predictably without memory growth or controller stalls.
+   Observe drops, USB errors, sampled heap and lwIP pool peaks under sustained
+   traffic. USB endpoint STALL currently requires cable reconnect (see README).
+10. **Internet applications:** exercise PSP DNS resolution, HTTP downloads and
+    actual games/applications. IPv4 fragments, IPv6, unsolicited inbound
+    connections and UPnP are outside this first forwarding implementation.
+
+Capture measurements before making throughput/latency/stability claims. The
+native lwIP test mocks the radio/interface and clock and cannot prove USB
+composition, RF coexistence, PSP syscall loading or Sony networking behavior.
+
+## Firmware 1.3 speed comparison
+
+The user confirmed 1.2 forwards Internet traffic at roughly 32–64 KB/s. Install
+the 1.3 UF2 and updated Pico Gateway app, then download `/test.bin` from the
+same LAN fixture server. Record its reported KiB/s, body size (1,048,576), FNV
+(`9ccc9dc5`), Wi-Fi RSSI, USB errors and drops before/after. Repeat with a paired
+controller active and verify buttons/axes remain responsive. The 1.2 ZIP is
+retained so the same hardware can be compared or restored. No 1.3 hardware
+throughput result is claimed by the build.
+
+## Firmware/plugin 1.4 recovery qualification
+
+Replace PRX, UF2 and EBOOT together and reboot the PSP. The user reported 1.3
+crashes in other apps, detection requiring unplug/replug and IP assignment
+requiring Pico reboot. Verify repeated config-app launch/exit and network-app
+switches; retry an interrupted exchange; disconnect/reconnect the PSP network
+profile without rebooting Pico; and switch apps while a download is active.
+Native tests cover software cancellation and scheduling, not Sony kernel locks
+or physical USB timing. Record PSP model/CFW, failing app and freeze/power-off
+behavior for any remaining failure. Firmware 1.2 ZIP is retained for rollback.

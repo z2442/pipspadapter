@@ -1,0 +1,9 @@
+.build-tools/
+*.o
+*.elf
+*.prx
+*.map
+*.uf2
+*.PBP
+PARAM.SFO
+artifacts/
