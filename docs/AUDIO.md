@@ -1,4 +1,14 @@
-# Bluetooth headphones — Pico Gateway 1.5.3
+# Bluetooth headphones — Pico Gateway 1.5.10
+
+**System audio update:** install `artifacts/Pico-Gateway-1.5.10-system-audio.zip`.
+Replace the combined PRX, flash the UF2, keep the 1.5.6 companion, and fully reboot
+the PSP. Enable the plugin in VSH, GAME and POPS (ARK: `always`). Driver-entry
+capture now covers direct kernel audio callers as well as user syscalls, and
+starts before application channel reservations. USB suspension keeps capture
+hooks and channel tracking installed. Saved headphones reconnect and select
+Bluetooth output once both the stream and PSP capture are ready, without the
+companion remaining open. Native checks and cross-builds pass; playback across
+actual applications/CFW still needs the hardware checks below.
 
 **PRX 1.5.5 hotfix:** normal USB startup suspended the audio worker without
 restarting it. Replace the combined PRX using
@@ -34,14 +44,16 @@ failed or stalled HostFS reads/replies that could stop audio heartbeats.
 
 - `pico2w/remotejoy_minus_pico2w.uf2`: flash to Pico 2 W in BOOTSEL mode.
 - `seplugins/remotejoy-minus.prx`: replace the combined PSP plugin; keep it enabled
-  for VSH and GAME and reboot the PSP to load the new kernel code.
+  for VSH, GAME and POPS and reboot the PSP to load the new kernel code.
 - `PSP/GAME/PicoGateway/EBOOT.PBP`: replace the companion app.
 
-The ready-to-copy archive is `artifacts/Pico-Gateway-1.5.3.zip`. Individual files
+The ready-to-copy archive is `artifacts/Pico-Gateway-1.5.10-system-audio.zip`. Individual files
 also use the existing `artifacts/psp/` and `artifacts/pico2w/` paths. Existing
 controller, Wi-Fi and mapping records are preserved. Audio output starts on PSP
-speakers after Pico reboot; the saved headphone can reconnect when Bluetooth
-output is selected.
+speakers until saved headphones reconnect and the PSP capture handshake completes.
+A manual speaker/mirror choice lasts for the current headphone connection;
+reconnecting headphones returns to automatic Bluetooth output. Canceling a
+pending connection stops retries; forgetting clears the saved target.
 
 ## Pair and play
 
@@ -70,14 +82,20 @@ output is selected.
 
 ## Audio path and recovery
 
-CFW syscall-table hooks tap user PSP output APIs for eight standard channels plus SRC/Output2. They preserve
+Driver-entry hooks and CFW syscall-table hooks tap PSP output APIs for eight standard channels plus SRC/Output2. They preserve
 original output timing and return values, mix on a shared bounded sample timeline,
 apply channel volume/panning, duplicate mono, and resample SRC to 44.1 kHz using
 nearest-neighbor sampling. Standard 44.1/48 kHz changes are tracked when the
-firmware exposes the frequency setter. Original Sony entry points stay intact, including branches/jumps. Capture groups
+firmware exposes the frequency setter. Driver trampolines relocate ordinary entry
+instructions, conditional branches (including branch-likely), jumps and returns,
+preserving their delay slots. Unsupported linking/coprocessor transfers or branches
+into overwritten instructions leave the driver intact and retain user syscall
+capture. Capture groups
 are installed independently, and startup retries if the audio driver is not yet
-loaded. Standard user cached and uncached RAM aliases are accepted. Kernel code
-that calls driver functions directly bypasses these user syscall hooks.
+loaded. Standard user cached and uncached RAM aliases are accepted, along with
+validated kernel RAM aliases for direct callers. Capture starts in module_start
+before the USB initialization delay. Suspend clears mute/routing while preserving
+reservations; full plugin stop restores both driver entries and syscalls.
 
 The plugin exchanges a 16-byte legacy probe, negotiated 32-byte diagnostic probe,
 or a 1024-byte block containing 252
@@ -118,6 +136,9 @@ Hardware checks remain necessary: actual Buds Live discovery/authentication/SBC
 negotiation and audible stereo; speaker fallback after USB/headphone loss; Wi-Fi
 traffic alongside two controllers and audio; game/POPS/CFW output paths; suspend,
 reboot and app transitions. Audio that bypasses the hooked PSP APIs is not captured.
+Channels reserved before plugin load are not reconstructed; reboot after installing
+and enable the plugin in each application mode. Direct kernel calls to exports
+whose prologues cannot be relocated retain local playback but bypass capture.
 The finite mixer rejects blocks that cannot fit its 8192-frame lookahead instead
 of muting local playback. Bluetooth A2DP adds buffering latency. Microphone/HFP,
 BLE LE Audio, AAC/aptX, headset media-button control and game-specific internal

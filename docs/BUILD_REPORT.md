@@ -1,5 +1,35 @@
 # Build and verification — 2026-10-07
 
+## System audio capture and automatic routing — 1.5.10
+
+Audio previously intercepted only user syscalls and started after the USB worker's
+three-second delay. Applications using kernel driver calls, or reserving channels
+before that delay, could play through speakers while the companion tone worked.
+
+Capture now starts synchronously in module_start and hooks audio driver entries
+as well as user syscalls. A MIPS trampoline preserves displaced instructions,
+conditional branches/branch-likely, jumps, returns and delay slots. Unsupported
+control transfers fall back to syscall capture without rewriting the driver.
+USB suspend clears routing but preserves hooks/channel metadata. A reply racing
+suspend cannot restore mute. Full stop restores driver instructions and syscalls.
+Saved headphones reconnect at boot and select Bluetooth output after the stream
+and capture handshake, independently of the companion. Explicit speaker/mirror
+choices survive USB/app transitions during the same headphone connection.
+
+Verified: PSP combined PRX and Pico UF2 cross-builds; ASan/UBSan audio suite,
+including differential MIPS execution, patched-entry interception/restoration,
+unsafe-prologue fallback, user/kernel capture, actual USB suspend/resume bodies,
+pause/reply race, saved-headphone startup, stale-capture deferral, manual routing,
+disconnect/reconnect, cancel/forget and real SDK SBC encoding. Network, lwIP and
+RP2350 USB regression suites pass. Package: `Pico-Gateway-1.5.10-system-audio.zip`,
+with PRX/UF2 1.5.10 and the existing companion 1.5.6.
+
+No hardware playback claim is made. Test XMB, native games, homebrew, POPS and
+suspend/app changes on the user's PSP/CFW. The plugin must load in each mode.
+Already-reserved channels, unsupported kernel entry prologues and private
+mixer/DMA paths remain limits; native mocks cannot qualify real Sony firmware.
+Build/test logs and checksums accompany the package.
+
 ## Capture semaphore permissions — PRX 1.5.7
 
 The user reports tap 0, peak 0, drops 129, hooks ffff and intermittent

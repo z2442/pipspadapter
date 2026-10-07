@@ -168,7 +168,31 @@ int main(void)
     assert(!cid && !streaming && !receive(packet, 16)); /* Local playback on link loss. */
     mock_audio_us += 6000000; gw_audio_task(); assert(cid == 7 && state == 2);
     assert(command(PG_AUDIO_CANCEL, NULL, 0) == PG_OK && !route && disconnects == 1);
+    event(A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED);
+    mock_audio_us += 20000000; gw_audio_task();
+    assert(!cid && !reconnect_enabled && !route_after_pair); /* Cancel stops retries. */
     gw_audio_usb_reset(); assert(!usb_seen && !capture_ready && !used);
+    /* Reboot with a valid saved record: no companion command is needed. */
+    gw_audio_init(); assert(saved && reconnect_enabled && route_after_pair);
+    gw_audio_task(); assert(cid == 7 && state == 2);
+    event(A2DP_SUBEVENT_STREAM_STARTED);
+    assert(streaming && !route && route_after_pair && !capture_ready);
+    pg_w32(packet + 8,0);
+    assert(receive(packet,16) == PG_AUDIO_ROUTE && route == 1 && !route_after_pair);
+    mode = 0; assert(command(PG_AUDIO_ROUTE_SET,&mode,1) == PG_OK);
+    assert(!receive(packet,16)); /* Heartbeats respect an explicit speaker choice. */
+    event(A2DP_SUBEVENT_STREAM_SUSPENDED); event(A2DP_SUBEVENT_STREAM_STARTED);
+    assert(!route && !receive(packet,16));
+    mode = 2; assert(command(PG_AUDIO_ROUTE_SET,&mode,1) == PG_OK);
+    gw_audio_usb_reset();
+    assert(route == 2 && receive(packet,16) == PG_AUDIO_ROUTE); /* App/USB transition preserves mirror. */
+    event(A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED);
+    assert(!route && route_after_pair && !receive(packet,16));
+    mock_audio_us += 6000000; gw_audio_task(); assert(cid == 7);
+    event(A2DP_SUBEVENT_STREAM_STARTED);
+    assert(!route && route_after_pair); /* Expired USB capture must be renewed first. */
+    assert(receive(packet,16) == PG_AUDIO_ROUTE && route == 1);
     assert(command(PG_AUDIO_FORGET, NULL, 0) == PG_OK && !target_valid && !saved && !writes);
+    assert(!route_after_pair && !reconnect_enabled);
     puts("A2DP commands, routing, real SBC encoding, overflow and reconnect tests passed");
 }

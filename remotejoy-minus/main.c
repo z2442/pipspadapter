@@ -17,6 +17,9 @@
 #include <string.h>
 #include <systemctrl.h>
 #include "remotejoy.h"
+#if RJM_GATEWAY
+#include "gateway_audio.h"
+#endif
 #include "remotejoy_minus.h"
 #include "rjm_log.h"
 #if RJM_ENABLE_POPS_AIM
@@ -1650,6 +1653,12 @@ static int power_thread(SceSize args, void *argp)
 int module_start(SceSize args, void *argp)
 {
 	rjmLogInit();
+#if RJM_GATEWAY
+	/* Observe channel reservations before returning control to the application,
+	 * rather than waiting for the delayed USB initialization thread. */
+	if(gateway_audio_start() < 0)
+		rjmLogText("combined PRX early audio worker start failed\n");
+#endif
 	rjmLogText("module_start\n");
 	rjmLogHex("init apitype ", sceKernelInitApitype());
 	rjmLogHex("init keyconfig ", sceKernelApplicationType());

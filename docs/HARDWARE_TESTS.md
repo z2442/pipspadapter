@@ -77,6 +77,27 @@ Native tests cover software cancellation and scheduling, not Sony kernel locks
 or physical USB timing. Record PSP model/CFW, failing app and freeze/power-off
 behavior for any remaining failure. Firmware 1.2 ZIP is retained for rollback.
 
+## System audio across applications (1.5.10)
+
+Install the 1.5.10 PRX/UF2, enable the combined plugin for VSH, GAME and POPS,
+then fully reboot. Keep the working companion 1.5.6.
+
+1. With paired headphones powered on, boot without opening Pico Gateway. Check
+   automatic connection and XMB sound, then native game and homebrew playback.
+2. Enter a POPS title and return to XMB. Check audio in each mode and controller
+   input throughout. Record exact titles, PSP model and CFW for any failure.
+3. Select speakers and mirror in the companion, close it, and change applications.
+   Check the selected route survives USB reset while the headphone link remains.
+   A new headphone connection should select Bluetooth automatically.
+4. Suspend/resume, unplug/reconnect USB, and turn headphones off/on during game
+   audio. Verify speaker fallback, reconnect and resumed sound without reopening
+   the companion. Repeat with two controllers and Wi-Fi traffic.
+5. If a title stays on speakers, compare the companion tone and note capture tap,
+   peak, drops and hook mask. No capture may indicate an already-reserved channel,
+   an unsupported driver prologue or an audio path bypassing the hooked exports.
+
+These physical checks have not been run by the agent.
+
 ## Headphone audio / named discovery (1.5.1)
 
 Install the matched PRX/UF2/EBOOT and reboot the PSP. Start with PSP speakers.

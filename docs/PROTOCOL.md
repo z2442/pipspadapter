@@ -170,9 +170,12 @@ During playback, such a probe is sent every 200 ms without consuming queued PCM.
 The receiver accepts old 16-byte probes; old hosts never receive the extension.
 Every valid probe and PCM block participates in the same 31-bit sequence counter.
 
-A fresh pair requests Bluetooth output when A2DP and a compatible capture probe
-are ready. Explicit output selection cancels that automatic request. PSP speakers
-remain the reboot default for a previously saved device until output is selected.
+A fresh pair or saved device at boot requests Bluetooth output when A2DP and a
+compatible capture probe are ready (1.5.10). Explicit output selection cancels
+that pending automatic request for the current connection. USB reset preserves
+the chosen output; headphone disconnection clears the route and rearms automatic
+selection for the next connection. Canceling a pending connection stops retries;
+forgetting removes the target. PSP speakers stay audible until media is sent.
 
 ## Local combined PRX health (1.5.3)
 

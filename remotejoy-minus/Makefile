@@ -67,6 +67,7 @@ remotejoy_minus.o gateway_usbnet.o: gateway_usbnet.h
 gateway_usbnet.o gateway_net.o: usbnet.h
 
 gateway_config.o: gateway_config.h ../shared/gateway_protocol.h
+gateway_audio.o: gateway_audio.h audio_trampoline.h ../shared/gateway_audio.h
 gateway_protocol.o: ../shared/gateway_protocol.c ../shared/gateway_protocol.h
 	$(CC) $(CFLAGS) -c $< -o $@
 

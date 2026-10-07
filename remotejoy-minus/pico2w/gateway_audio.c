@@ -21,6 +21,7 @@ static uint16_t encoded_bytes, encoded_frames;
 static uint32_t scan_end, connect_end, reconnect_at, pcm_at, next_encode, timestamp;
 static uint32_t packets, underruns, drops, sequence, usb_at, sent_at;
 static bool have_sequence, primed, media_sent, route_after_pair, psp_diagnostics;
+static bool reconnect_enabled;
 static uint32_t input_blocks, signal_blocks, psp_blocks, psp_drops, probe_at;
 static uint16_t psp_peak, input_peak, psp_hooks;
 static uint8_t psp_reason;
@@ -207,6 +208,7 @@ static void a2dp_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
     case A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
         if (a2dp_subevent_signaling_connection_released_get_a2dp_cid(p) != cid) break;
         cid = 0; streaming = false; state = target_valid ? 1 : 0;
+        route = 0; route_after_pair = reconnect_enabled && target_valid;
         connect_end = 0; reconnect_at = now_ms() + 5000; flush();
         rjm_controller_update_scan_state();
         break;
@@ -241,6 +243,7 @@ void gw_audio_init(void)
         pg_u32(record + 52) == hash(record, 52)) {
         volume = record[1]; memcpy(selected.address, record + 2, 6);
         memcpy(selected.name, record + 8, 40); saved = target_valid = true; state = 1;
+        reconnect_enabled = route_after_pair = true;
     }
     cyw43_arch_lwip_end();
 }
@@ -348,13 +351,14 @@ uint16_t gw_audio_command(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *ou
         for (unsigned j = 0; j < 2; ++j)
             if (slots[j].assigned && !memcmp(p, slots[j].address, 6)) return PG_INVALID;
         selected = results[i]; target_valid = true; saved = false; route_after_pair = true; /* persisted only after stream open */
+        reconnect_enabled = true;
         gap_drop_link_key_for_bd_addr(selected.address);
         stop_discovery(); error = 0; state = 1; connect(); return error ? PG_FAILED : PG_OK;
     }
     case PG_AUDIO_FORGET:
         if (n) return PG_INVALID;
         if (!store(true)) return PG_FAILED;
-        route = 0; route_after_pair = false; stop_discovery();
+        route = 0; route_after_pair = reconnect_enabled = false; stop_discovery();
         if (cid) a2dp_source_disconnect(cid);
         gap_drop_link_key_for_bd_addr(selected.address);
         saved = target_valid = false; state = 0; flush(); return PG_OK;
@@ -363,6 +367,8 @@ uint16_t gw_audio_command(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *ou
         if (p[0] && !target_valid) return PG_NOT_FOUND;
         if (p[0] && (!usb_seen || !capture_ready)) return PG_UNSUPPORTED;
         route_after_pair = false; route = p[0]; flush();
+        if (route) reconnect_enabled = true;
+        else if (!cid) reconnect_enabled = false;
         if (route) {
             connect();
             if (cid && state == 3) a2dp_source_start_stream(cid, seid);
@@ -374,8 +380,10 @@ uint16_t gw_audio_command(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *ou
     case PG_AUDIO_CANCEL:
         if (n) return PG_INVALID;
         stop_discovery();
-        if (state == 2 && cid) {
-            a2dp_source_disconnect(cid); route = 0; route_after_pair = false; flush();
+        if (state == 2 || (!cid && reconnect_enabled)) {
+            if (cid) a2dp_source_disconnect(cid);
+            connect_end = 0; reconnect_enabled = false;
+            route = 0; route_after_pair = false; flush();
         }
         rjm_controller_update_scan_state(); return PG_OK;
     default: return PG_UNSUPPORTED;
@@ -411,7 +419,7 @@ void gw_audio_task(void)
         connect_end = 0; if (cid) a2dp_source_disconnect(cid);
         state = 5; error = ERROR_CODE_CONNECTION_TIMEOUT; reconnect_at = now + 10000;
     }
-    if (route && !cid && (int32_t)(now - reconnect_at) >= 0 && !scanning) connect();
+    if (reconnect_enabled && !cid && (int32_t)(now - reconnect_at) >= 0 && !scanning) connect();
     if (!streaming || !route || !encoder || send_pending) goto done;
     if (!primed) {
         if (used < 1024) goto done;

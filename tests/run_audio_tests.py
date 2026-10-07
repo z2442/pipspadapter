@@ -27,11 +27,16 @@ with tempfile.TemporaryDirectory(prefix="pipsp-audio-") as directory:
     mixer = temp / "mixer"
     run(compiler + flags + ["-Ishared", "shared/gateway_audio.c", "tests/gateway_audio_test.c", "-o", str(mixer)])
     run([str(mixer)])
+    trampoline = temp / "trampoline"
+    run(compiler + flags + ["tests/audio_trampoline_test.c", "-o", str(trampoline)])
+    run([str(trampoline)])
     # Compile the actual USB resume entry point with the kernel audio tests.
     # The remaining USB driver needs Sony hardware; keep its resume body intact.
     usb_source = (root / "remotejoy-minus/remotejoy_minus.c").read_text()
     resume = usb_source[usb_source.index("int rjmUsbResume(void)"):usb_source.index("int rjmUsbWaitForConnect(void)")]
     (temp / "usb_resume.inc").write_text(resume)
+    suspend = usb_source[usb_source.index("int rjmUsbSuspend(void)"):usb_source.index("int rjmUsbResume(void)")]
+    (temp / "usb_suspend.inc").write_text(suspend)
     app_source = (root / "psp/gateway_config_app/main.c").read_text()
     tone_source = app_source[app_source.index("static SceUID tone_thread"):app_source.index("static void play_tone(void)")]
     (temp / "test_tone.inc").write_text(tone_source)

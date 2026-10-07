@@ -24,6 +24,20 @@ Implemented:
 - Existing RemoteJoy web portal remains a fallback for advanced button mapping.
 - Native sanitized packet/protocol tests and actual lwIP callback/queue tests.
 
+**1.5.10 adds driver-level Bluetooth audio capture across PSP applications.**
+Audio now hooks driver entries as the controller does, covering direct kernel
+calls as well as user syscalls for standard channels and SRC/Output2. Capture
+starts before application channel reservations and stays installed across USB
+suspend/resume. Saved headphones reconnect and select Bluetooth output without
+keeping Pico Gateway open. Speaker and mirror selections remain available.
+
+Install `artifacts/Pico-Gateway-1.5.10-system-audio.zip`: replace the combined PRX,
+flash the UF2, and reboot the PSP. Keep the working 1.5.6 companion (also bundled).
+Enable the plugin for VSH, GAME and POPS. Native audio/network/USB regressions and
+PSP/Pico builds pass; actual XMB/game/homebrew/POPS playback remains a hardware
+check. Unrelocatable driver entries retain syscall capture; private audio paths
+that bypass these exports and channels reserved before plugin load remain limits.
+
 **PRX 1.5.7 fixes private mixer access from user audio syscalls.**
 For tap 0 / drops increasing / Audio mixer busy, replace the combined PRX with
 `artifacts/Pico-Gateway-1.5.7-audio-fix.zip` and reboot. Keep the 1.5.6 companion
@@ -66,7 +80,7 @@ USB checks pass; physical audio and crash-free operation remain hardware checks.
 
 1. Put `artifacts/psp/remotejoy-minus.prx` at
    `ms0:/seplugins/remotejoy-minus.prx` (or the appropriate internal storage path).
-   Enable it for **VSH and GAME** using your CFW's plugin setup. ARK example:
+   Enable it for **VSH, GAME and POPS** using your CFW's plugin setup. ARK example:
    `always, ms0:/seplugins/remotejoy-minus.prx, on`. Use the original filename;
    RemoteJoy's reboot loader expects it. Disable separate USBNet, RemoteJoyLite
    and PSPLink plugins during combined operation.
@@ -89,6 +103,8 @@ USB checks pass; physical audio and crash-free operation remain hardware checks.
 7. Open Headphones and press Triangle to discover nearby Bluetooth devices, then
    X to pair. Left/right selects the audio output, L/R changes headphone volume,
    and X plays a test tone. Pair controllers before enabling Bluetooth audio.
+   Saved headphones reconnect automatically; the companion can be closed for
+   normal playback in other applications.
 
 Use the app's Internet Test for DNS/TCP/HTTP. Square sets a custom `host:port`
 (default port 80) and path for larger transfers. The result includes body length

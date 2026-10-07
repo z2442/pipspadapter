@@ -8,16 +8,21 @@
 #include <psputilsforkernel.h>
 #include <systemctrl.h>
 #include <string.h>
+#include "audio_trampoline.h"
 struct Channel { unsigned frames, channels, rate, left, right; SceUID caller; };
 static struct Channel channels[PG_AUDIO_CHANNELS];
 static struct PgAudioMixer mixer;
 static SceUID lock = -1, worker = -1;
 static volatile int alive, ready, inflight;
 static volatile unsigned route_flags, heartbeat;
+static volatile unsigned pause_generation;
 static uint64_t epoch;
 static uint8_t packet[PG_AUDIO_PACKET] __attribute__((aligned(64)));
 struct Hook { unsigned nid, modern; uintptr_t target; void *replacement, *original; };
 static struct Hook hooks[16];
+static uint32_t trampolines[16][AUDIO_TRAMPOLINE_WORDS] __attribute__((aligned(64)));
+static uint32_t saved_entries[16][2];
+static uint16_t driver_mask;
 static unsigned standard_rate = PG_AUDIO_RATE;
 static uint32_t capture_blocks, capture_drops, exchange_attempts, exchange_successes, exchange_at;
 static uint16_t capture_peak, hook_mask;
@@ -203,10 +208,11 @@ static int install(void)
     src_capture = hooks[9].target && hooks[11].target;
     bool output2_capture = hooks[12].target && hooks[14].target;
     if (!standard_capture && !src_capture && !output2_capture) { hook_mask = 0; return 0; }
-    /* Intercept user audio syscalls. Original Sony entry points stay intact,
-       so branches/jumps in their prologues do not disable PCM capture. */
+    /* Driver entries cover kernel imports as well as user syscalls, like the
+       controller. Retain syscall interception if an entry cannot be relocated. */
     int interrupt = pspSdkDisableInterrupts();
     hook_mask = 0;
+    driver_mask = 0;
     for (unsigned i = 0; i < 16; ++i) {
         struct Hook *h = &hooks[i];
         if (!h->target || (i < 9 && !standard_capture) ||
@@ -215,12 +221,21 @@ static int install(void)
         bool alias = false;
         for (unsigned j = 0; j < i; ++j)
             if (hooks[j].original && h->target == hooks[j].target) { alias = true; break; }
-        if (alias) continue;
+        if (alias) continue; /* The shared entry uses the first ABI-compatible hook. */
         h->original = (void *)h->target;
-        sctrlHENPatchSyscall(h->original,h->replacement);
+        uint32_t *entry = (uint32_t *)h->target;
+        if (h->target <= UINT32_MAX &&
+            audio_patch_entry(entry,saved_entries[i],trampolines[i],(uint32_t)h->target,
+                              (uint32_t)(uintptr_t)trampolines[i],
+                              (uint32_t)(uintptr_t)h->replacement)) {
+            h->original = trampolines[i];
+            driver_mask |= 1u << i;
+        }
+        sctrlHENPatchSyscall((void *)h->target,h->replacement);
         hook_mask |= 1u << i;
     }
     sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheInvalidateAll();
     pspSdkEnableInterrupts(interrupt);
     rest_length = (void *)find(0xb011922f,0x9d77949e);
     return standard_capture || src_capture || output2_capture;
@@ -258,14 +273,21 @@ static int audio_thread(SceSize size, void *arg)
         pg_w32(packet + 8,frames);
         pg_w32(packet + 12,(sequence++ & 0x7fffffffu) | (ready ? 0x80000000u : 0));
         unsigned flags = 0;
+        unsigned generation = pause_generation;
         ++exchange_attempts;
         if (!rjmUsbAudioExchange(packet,diagnostic_probe ? 32 : 16 + frames * 4,&flags)) flags = 0;
         else { ++exchange_successes; exchange_at = sceKernelGetSystemTimeLow(); }
-        heartbeat = sceKernelGetSystemTimeLow();
+        if (generation != pause_generation || !rjmUsbAudioSupported()) flags = 0;
         if (!route_flags && flags && sceKernelWaitSema(lock,1,NULL) >= 0) {
             pg_audio_mixer_reset(&mixer,ticks()); sceKernelSignalSema(lock,1);
         }
+        /* A higher-priority suspend can run while waiting for the mixer too.
+           Commit the heartbeat/route only if this exchange still belongs to USB. */
+        int interrupt = pspSdkDisableInterrupts();
+        if (generation != pause_generation || !rjmUsbAudioSupported()) flags = 0;
+        heartbeat = sceKernelGetSystemTimeLow();
         route_flags = flags & (PG_AUDIO_ROUTE | PG_AUDIO_MUTE);
+        pspSdkEnableInterrupts(interrupt);
         if (!route_flags) sceKernelDelayThread(100000);
     }
     return 0;
@@ -275,6 +297,9 @@ int gateway_audio_start(void)
     if (worker >= 0) return 0;
     lock = sceKernelCreateSema("PicoAudioMix",0,1,1,NULL);
     if (lock < 0) return -1;
+    memset(channels,0,sizeof(channels));
+    for (unsigned i = 0; i < PG_AUDIO_CHANNELS; ++i) channels[i].caller = -1;
+    standard_rate = PG_AUDIO_RATE;
     epoch = sceKernelGetSystemTimeWide();
     pg_audio_mixer_reset(&mixer,0);
     ready = install();
@@ -283,6 +308,11 @@ int gateway_audio_start(void)
     worker = sceKernelCreateThread("PicoAudio",audio_thread,40,0x2000,0,NULL);
     if (worker < 0 || sceKernelStartThread(worker,0,NULL) < 0) { gateway_audio_stop(); return -1; }
     return 0;
+}
+void gateway_audio_pause(void)
+{
+    /* Keep reservations observable while USB restarts or the PSP sleeps. */
+    ++pause_generation; route_flags = 0; heartbeat = 0;
 }
 void gateway_audio_stop(void)
 {
@@ -294,18 +324,21 @@ void gateway_audio_stop(void)
     for (unsigned i = 0; i < 16; ++i) {
         struct Hook *h = &hooks[i];
         if (!h->original) continue;
-        sctrlHENPatchSyscall(h->replacement,h->original);
+        sctrlHENPatchSyscall(h->replacement,(void *)h->target);
+        if (driver_mask & (1u << i)) memcpy((void *)h->target,saved_entries[i],8);
     }
     sceKernelDcacheWritebackInvalidateAll();
+    sceKernelIcacheInvalidateAll();
     pspSdkEnableInterrupts(interrupt);
     while (inflight) sceKernelDelayThread(1000);
+    driver_mask = hook_mask = 0;
     if (lock >= 0) { sceKernelDeleteSema(lock); lock = -1; }
 }
 
 void gateway_audio_status(uint8_t out[40])
 {
     memset(out,0,40);
-    out[0] = 1; out[1] = 5; out[2] = 7; out[3] = 1;
+    out[0] = 1; out[1] = 5; out[2] = 10; out[3] = 1;
     out[4] = alive && worker >= 0; out[5] = ready;
     out[6] = rjmUsbAudioUSBReady(); out[7] = rjmUsbAudioCapabilities();
     pg_w16(out + 8,hook_mask); out[10] = capture_reason;

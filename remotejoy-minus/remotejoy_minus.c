@@ -987,7 +987,7 @@ int rjmUsbSuspend(void)
 	}
 	g_usb_ready = 0;
 #if RJM_GATEWAY
-    gateway_audio_stop();
+    gateway_audio_pause();
 #endif
 	if(g_async_event >= 0)
 	{
@@ -1009,7 +1009,7 @@ int rjmUsbResume(void)
 	}
 #if RJM_GATEWAY
 	/* Startup and power recovery both suspend USB after audio was started.
-	 * Suspend removes the tap and worker; restore them before reactivation. */
+	 * Keep capture active through USB suspension; retry a failed worker start. */
 	if(gateway_audio_start() < 0)
 		rjmLogText("combined PRX audio worker resume failed\n");
 #endif

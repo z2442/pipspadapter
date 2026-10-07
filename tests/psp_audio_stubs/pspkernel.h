@@ -20,4 +20,5 @@ int sceKernelStartThread(SceUID id,unsigned size,void *arg);
 int sceKernelWaitThreadEnd(SceUID id,SceUInt *timeout);
 int sceKernelDeleteThread(SceUID id);
 void sceKernelDcacheWritebackInvalidateAll(void);
+void sceKernelIcacheInvalidateAll(void);
 #endif

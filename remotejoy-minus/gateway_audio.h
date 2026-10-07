@@ -2,6 +2,7 @@
 #define PSP_GATEWAY_AUDIO_H
 #include <stdint.h>
 int gateway_audio_start(void);
+void gateway_audio_pause(void);
 void gateway_audio_status(uint8_t out[40]);
 int rjmUsbAudioUSBReady(void);
 void rjmUsbAudioTransferStatus(unsigned *stage, int *error);

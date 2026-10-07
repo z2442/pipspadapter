@@ -131,8 +131,8 @@ static uint16_t execute(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *out,
     case PG_VERSION_GET:
         if (n)
             return PG_INVALID;
-        memcpy(out, "Pico Gateway 1.5.4", 18);
-        *size = 18;
+        memcpy(out, "Pico Gateway 1.5.10", 19);
+        *size = 19;
         return PG_OK;
     case PG_STATUS:
     {
