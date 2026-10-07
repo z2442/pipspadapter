@@ -1,5 +1,12 @@
 # Bluetooth headphones — Pico Gateway 1.5.3
 
+**PRX 1.5.5 hotfix:** normal USB startup suspended the audio worker without
+restarting it. Replace the combined PRX using
+`artifacts/Pico-Gateway-1.5.5-audio-fix.zip` and reboot. Existing 1.5.3/1.5.4
+companion apps and Pico firmware remain compatible. This addresses the reported
+worker 0 / capture 0 / USB 1 state; audible playback still needs retesting.
+
+
 The PSP companion now has a double-buffered dashboard, separate controller and
 headphone screens, live status, scrolling device lists, an XMB icon, and the
 existing Wi-Fi / diagnostics / system tools. Headphone discovery lists up to

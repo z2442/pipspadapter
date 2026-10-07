@@ -47,7 +47,13 @@ static int capture(unsigned channel, int left, int right, void *buffer, int bloc
         (pspSdkGetK1() && (user_alias < 0x08800000u || user_alias > end - bytes))) {
         capture_reason = 2; ++capture_drops; return 0;
     }
-    if (sceKernelPollSema(lock, 1) < 0) { capture_reason = 3; ++capture_drops; return 0; }
+    /* User audio syscalls retain the caller's K1 protection mask. Validate
+       their PCM pointer above before accessing our private kernel semaphore. */
+    unsigned k1 = pspSdkSetK1(0);
+    if (sceKernelPollSema(lock, 1) < 0) {
+        pspSdkSetK1(k1);
+        capture_reason = 3; ++capture_drops; return 0;
+    }
     int copied = pg_audio_mix(&mixer, channel, buffer, c.frames, c.channels, c.rate,
         left, right, ticks());
     if (copied) {
@@ -61,6 +67,7 @@ static int capture(unsigned channel, int left, int right, void *buffer, int bloc
             }
     } else { capture_reason = 4; ++capture_drops; }
     sceKernelSignalSema(lock, 1);
+    pspSdkSetK1(k1);
     return copied && (route_flags & PG_AUDIO_MUTE);
 }
 static int reserve_hook(int ch, int frames, int format)
@@ -298,7 +305,7 @@ void gateway_audio_stop(void)
 void gateway_audio_status(uint8_t out[40])
 {
     memset(out,0,40);
-    out[0] = 1; out[1] = 5; out[2] = 4; out[3] = 1;
+    out[0] = 1; out[1] = 5; out[2] = 7; out[3] = 1;
     out[4] = alive && worker >= 0; out[5] = ready;
     out[6] = rjmUsbAudioUSBReady(); out[7] = rjmUsbAudioCapabilities();
     pg_w16(out + 8,hook_mask); out[10] = capture_reason;

@@ -1,5 +1,54 @@
 # Build and verification — 2026-10-07
 
+## Capture semaphore permissions — PRX 1.5.7
+
+The user reports tap 0, peak 0, drops 129, hooks ffff and intermittent
+Audio mixer busy during the companion tone. PCM/BT counters increase with
+zero non-silent blocks. The hook retained the user's K1 protection mask while
+polling its private kernel semaphore. A permission rejection was reported as
+mixer contention and discarded each block.
+
+Capture now validates the caller's PCM range before clearing K1 for the private
+mixer operation, and restores K1 on both lock failure and success, before the
+original Sony output call. Native mocks reject private semaphore access with
+user K1, verify capture and restoration, and verify invalid pointers are rejected
+before permissions change. Removing the fix reproduces failure on the first
+capture block. The complete native audio suite and PSP PRX cross-build pass.
+Hardware playback still needs confirmation. This PRX-only update retains the
+1.5.6 companion and existing Pico firmware.
+
+
+## Companion tone test — 1.5.6
+
+After PRX 1.5.5 the user confirms output selection works; PCM and Bluetooth
+counts rise but sound remains zero. This indicates silent PCM at the Pico.
+The companion's X action previously switched local-speaker selection to
+Bluetooth and discarded audio API failures. It now preserves the chosen route,
+reports channel/output errors, plays a three-second tone and displays PSP tap,
+peak, drops and hook mask. Tests run the production tone generator with channel
+and output failures plus nonzero stereo sample checks. Audio suites and the
+app cross-build pass. This app-only update keeps PRX 1.5.5 and existing firmware;
+the remaining capture/playback failure requires the new hardware counters.
+
+
+## Audio worker resume fix — PRX 1.5.5
+
+Hardware diagnostics reported PRX 1.5.4, worker 0, capture 0, USB 1, capabilities
+6, and error 0 on ARK-5. Controllers and networking worked. The startup sequence
+in main.c calls rjmUsbSuspend followed by rjmUsbResume: suspend stops the audio
+worker and removes its hooks, while the previous resume only reactivated USB.
+The worker therefore remained stopped after normal startup.
+
+Resume now restarts the audio worker and restores capture hooks before USB
+activation. The regression compiles the actual production resume function with
+the audio implementation, verifies stop/resume restores capture and worker
+health, and verifies repeated resume does not duplicate hooks. Removing the
+restart reproduces the failed worker-alive assertion. All native audio suites
+and the combined PSP cross-build pass. Audible playback still needs hardware
+confirmation. This PRX-only fix works with the 1.5.3/1.5.4 Pico firmware and app;
+no firmware reflash is required. The loaded PRX reports 1.5.5.
+
+
 ## Audio transfer investigation — 1.5.4
 
 The user confirms working controllers and networking but no audio heartbeat.

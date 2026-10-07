@@ -24,6 +24,17 @@ Implemented:
 - Existing RemoteJoy web portal remains a fallback for advanced button mapping.
 - Native sanitized packet/protocol tests and actual lwIP callback/queue tests.
 
+**PRX 1.5.7 fixes private mixer access from user audio syscalls.**
+For tap 0 / drops increasing / Audio mixer busy, replace the combined PRX with
+`artifacts/Pico-Gateway-1.5.7-audio-fix.zip` and reboot. Keep the 1.5.6 companion
+and current Pico firmware. Native capture regression and cross-build pass;
+audible playback remains a hardware retest.
+
+**PRX 1.5.5 fixes the stopped audio worker after USB startup/resume.**
+Install `artifacts/Pico-Gateway-1.5.5-audio-fix.zip` over the existing 1.5.3/1.5.4
+setup and reboot the PSP. This update replaces only the combined PRX.
+The regression reproduces the previous failure; hardware playback awaits retest.
+
 **1.5.3 keeps audio in the combined RemoteJoy PRX and recovers stalled USB audio.**
 The app now checks the combined plugin directly instead of reporting a missing
 audio PRX when the USB heartbeat is absent. Failed reads/replies are retried.

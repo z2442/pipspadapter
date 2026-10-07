@@ -1007,6 +1007,12 @@ int rjmUsbResume(void)
 	{
 		return -1;
 	}
+#if RJM_GATEWAY
+	/* Startup and power recovery both suspend USB after audio was started.
+	 * Suspend removes the tap and worker; restore them before reactivation. */
+	if(gateway_audio_start() < 0)
+		rjmLogText("combined PRX audio worker resume failed\n");
+#endif
 	return g_sceUsbActivate(HOSTFSDRIVER_PID);
 }
 

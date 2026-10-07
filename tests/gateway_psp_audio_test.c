@@ -4,6 +4,8 @@
 #include <sys/mman.h>
 #include "../remotejoy-minus/gateway_audio.c"
 static uint64_t clock_us;
+static unsigned caller_k1 = 1, k1_changes;
+static bool mixer_busy;
 static bool missing_optional, only_src;
 static void *syscalls[16];
 static unsigned patch_count, last_left, last_right, exchanges;
@@ -13,9 +15,11 @@ uint64_t sceKernelGetSystemTimeWide(void) { return clock_us; }
 unsigned sceKernelGetSystemTimeLow(void) { return clock_us; }
 int sceKernelGetModel(void) { return 0; }
 SceUID sceKernelGetThreadId(void) { return 2; }
-int sceKernelPollSema(SceUID id,int count) { assert(id >= 0 && count == 1); return 0; }
+int sceKernelPollSema(SceUID id,int count)
+{ assert(id >= 0 && count == 1); return caller_k1 || mixer_busy ? -1 : 0; }
 int sceKernelWaitSema(SceUID id,int count,SceUInt *timeout) { (void)timeout; return sceKernelPollSema(id,count); }
-int sceKernelSignalSema(SceUID id,int count) { return sceKernelPollSema(id,count); }
+int sceKernelSignalSema(SceUID id,int count)
+{ assert(id >= 0 && count == 1 && !caller_k1); return 0; }
 SceUID sceKernelCreateSema(const char *name,int attr,int initial,int max,void *option)
 { (void)name; (void)attr; (void)initial; (void)max; (void)option; return 1; }
 int sceKernelDeleteSema(SceUID id) { (void)id; return 0; }
@@ -26,7 +30,9 @@ int sceKernelStartThread(SceUID id,unsigned size,void *arg) { (void)id; (void)si
 int sceKernelWaitThreadEnd(SceUID id,SceUInt *timeout) { (void)id; (void)timeout; return 0; }
 int sceKernelDeleteThread(SceUID id) { (void)id; return 0; }
 void sceKernelDcacheWritebackInvalidateAll(void) { }
-unsigned pspSdkGetK1(void) { return 1; }
+unsigned pspSdkGetK1(void) { return caller_k1; }
+unsigned pspSdkSetK1(unsigned value)
+{ unsigned previous = caller_k1; caller_k1 = value; ++k1_changes; return previous; }
 int pspSdkDisableInterrupts(void) { return 0; }
 void pspSdkEnableInterrupts(int value) { assert(value == 0); }
 void rjmUsbAudioTransferStatus(unsigned *stage, int *error) { *stage = 5; *error = -123; }
@@ -76,6 +82,18 @@ void sctrlHENPatchSyscall(void *original,void *replacement)
     ++patch_count;
     for (unsigned i = 0; i < 16; ++i) if (syscalls[i] == original) syscalls[i] = replacement;
 }
+#define RJM_GATEWAY 1
+#define HOSTFSDRIVER_PID 0x1c9
+static unsigned activations;
+static int activate_usb(int pid)
+{
+    assert(pid == HOSTFSDRIVER_PID);
+    assert(alive && worker >= 0 && ready); /* Capture must restart before USB. */
+    ++activations; return 0;
+}
+static int (*g_sceUsbActivate)(int) = activate_usb;
+static void rjmLogText(const char *text) { (void)text; }
+#include "usb_resume.inc"
 int main(void)
 {
     missing_optional = true;
@@ -83,7 +101,7 @@ int main(void)
     assert(gateway_audio_start() == 0 && ready && standard_capture && src_capture);
     uint8_t local[40]; gateway_audio_status(local);
     assert(local[34] == 5 && (int32_t)pg_u32(local + 36) == -123);
-    assert(local[0] == 1 && local[1] == 5 && local[2] == 4 && local[3] == 1);
+    assert(local[0] == 1 && local[1] == 5 && local[2] == 7 && local[3] == 1);
     assert(local[4] && local[5] && local[6] && local[7] == 6);
     assert(pg_u16(local + 8) == hook_mask && !pg_u32(local + 12));
     /* The combined PRX reports audio present before any Pico heartbeat exists. */
@@ -99,6 +117,7 @@ int main(void)
     for (unsigned i = 0; i < 2048; ++i) cached[i] = uncached[i] = i & 1 ? -1000 : 2000;
     route_flags = PG_AUDIO_ROUTE;
     assert(output_hook(0,32768,cached) == 0 && capture_blocks == 1 && capture_peak == 2000);
+    assert(caller_k1 == 1 && k1_changes == 2);
     assert(last_left == 32768); /* Capture works before the Pico requests local mute. */
     pg_audio_mixer_reset(&mixer,0);
     assert(output_hook(0,32768,uncached) == 0 && capture_blocks == 2 && !capture_reason);
@@ -110,12 +129,24 @@ int main(void)
     assert(output_hook(0,32768,cached) == 0 && last_left == 32768); /* Lost heartbeat restores speakers. */
     gateway_audio_stop(); assert(syscalls[0] == original_reserve && syscalls[6] == original_output);
     only_src = true; syscalls[11] = original_src_output;
-    assert(gateway_audio_start() == 0 && ready && !standard_capture && src_capture);
+    /* Reproduce startup's stop/resume sequence, not just direct audio start. */
+    gateway_audio_status(local); assert(!local[4] && !local[5]);
+    assert(rjmUsbResume() == 0 && activations == 1 && ready && !standard_capture && src_capture);
+    gateway_audio_status(local); assert(local[4] && local[5]);
+    unsigned installed = patch_count;
+    assert(rjmUsbResume() == 0 && activations == 2 && patch_count == installed);
     assert(src_reserve_hook(512,22050,2) == 0);
     heartbeat = clock_us; route_flags = PG_AUDIO_ROUTE;
     assert(src_output_hook(32768,cached) == 0 && channels[8].rate == 22050);
     assert(capture_blocks == 4);
+    mixer_busy = true;
+    assert(src_output_hook(32768,cached) == 0 && caller_k1 == 1 && capture_reason == 3);
+    mixer_busy = false;
+    unsigned changes = k1_changes;
+    assert(src_output_hook(32768,(void *)0x08000000) == 0 && capture_reason == 2);
+    assert(caller_k1 == 1 && k1_changes == changes); /* Validate before elevating. */
     mock_exchange = true; route_flags = 0;
+    caller_k1 = 0; /* The transport worker is a kernel thread. */
     audio_thread(0,NULL);
     assert(exchanges == 3 && lengths[0] == 32 && lengths[1] == PG_AUDIO_PACKET && lengths[2] == PG_AUDIO_PACKET);
     assert(pg_u32(packet + 8) == PG_AUDIO_FRAMES);
@@ -124,5 +155,5 @@ int main(void)
     assert(lengths[0] == 16 && lengths[1] == PG_AUDIO_PACKET);
     gateway_audio_stop(); assert(syscalls[11] == original_src_output && patch_count);
     munmap(cached,4096); munmap(uncached,4096);
-    puts("PSP audio syscall hooks, partial APIs, uncached PCM, SRC and local fallback tests passed");
+    puts("PSP audio syscall hooks, partial APIs, uncached PCM, SRC, USB resume and local fallback tests passed");
 }

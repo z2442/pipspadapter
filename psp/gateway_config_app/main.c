@@ -433,24 +433,32 @@ static void bt_results(bool is_audio)
     if (!is_audio && bt_selection >= *total) bt_selection = 0;
 }
 static SceUID tone_thread = -1;
-static volatile int tone_active;
+static volatile int tone_active, tone_error, tone_finished;
+static volatile unsigned tone_blocks, tone_stage;
 static int test_tone(SceSize n, void *p)
 {
     (void)n; (void)p;
+    tone_stage = 1;
     int ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, 1024, PSP_AUDIO_FORMAT_STEREO);
-    if (ch >= 0) {
+    if (ch < 0) tone_error = ch;
+    else {
         int16_t samples[2048] __attribute__((aligned(64)));
         unsigned phase = 0;
-        for (unsigned block = 0; block < 43 && running; ++block) {
+        tone_stage = 2;
+        for (unsigned block = 0; block < 129 && running; ++block) {
             for (unsigned i = 0; i < 1024; ++i) {
-                int value = phase < 50 ? (int)phase * 48 - 1200 : 3600 - (int)phase * 48;
+                int value = phase < 50 ? (int)phase * 192 - 4800 : 14400 - (int)phase * 192;
                 samples[i * 2] = samples[i * 2 + 1] = value;
                 phase = (phase + 1) % 100;
             }
-            sceAudioOutputBlocking(ch, 0x6000, samples);
+            int result = sceAudioOutputBlocking(ch, 0x6000, samples);
+            if (result < 0) { tone_error = result; break; }
+            ++tone_blocks;
         }
-        sceAudioChRelease(ch);
+        int result = sceAudioChRelease(ch);
+        if (!tone_error && result < 0) { tone_stage = 3; tone_error = result; }
     }
+    tone_finished = 1;
     tone_active = 0;
     return 0;
 }
@@ -458,10 +466,18 @@ static void play_tone(void)
 {
     if (tone_active) return;
     if (tone_thread >= 0) { sceKernelWaitThreadEnd(tone_thread, NULL); sceKernelDeleteThread(tone_thread); }
+    tone_error = tone_finished = 0; tone_blocks = tone_stage = 0;
     tone_thread = sceKernelCreateThread("HeadphoneTest", test_tone, 32, 0x3000, PSP_THREAD_ATTR_USER, NULL);
     tone_active = tone_thread >= 0;
-    if (tone_active && sceKernelStartThread(tone_thread, 0, NULL) < 0) tone_active = 0;
-    snprintf(message, sizeof(message), "%s", tone_active ? "Playing a one-second test tone." : "Could not start test tone.");
+    if (tone_thread < 0) { tone_error = tone_thread; tone_finished = 1; }
+    else {
+        int result = sceKernelStartThread(tone_thread, 0, NULL);
+        if (result < 0) {
+            tone_error = result; tone_finished = 1; tone_active = 0;
+            sceKernelDeleteThread(tone_thread); tone_thread = -1;
+        }
+    }
+    snprintf(message, sizeof(message), "%s", tone_active ? "Playing a three-second tone on the selected output." : "Could not start test tone.");
 }
 static void update(unsigned screen)
 {
@@ -593,7 +609,7 @@ int main(void)
         } else if (screen == 6) {
             ui_value(0, "Pico firmware", firmware);
             snprintf(value, sizeof(value), "%u", PG_VERSION); ui_value(1, "Config protocol", value);
-            ui_value(2, "Companion app", "Pico Gateway 1.5.4");
+            ui_value(2, "Companion app", "Pico Gateway 1.5.6");
             ui_value(3, "Update files", "PRX + UF2 + EBOOT.PBP");
             if (have_plugin_status) {
                 snprintf(value, sizeof(value), "RemoteJoy %u.%u.%u", plugin_status[0], plugin_status[1], plugin_status[2]);
@@ -641,7 +657,10 @@ int main(void)
                         plugin_status[6],plugin_status[7],(unsigned)pg_u32(plugin_status + 36));
                     else snprintf(message, sizeof(message), "Loaded PRX status query failed; open System / Firmware.");
                 }
-                ui_text(28, 203, UI_MUTED, "Select: Forget   L/R: Volume   Left/Right: Output");
+                if (have_plugin_status) ui_text(28, 203, UI_MUTED, "Tap %u / peak %u / drops %u / hooks %04X",
+                    (unsigned)pg_u32(plugin_status + 20), pg_u16(plugin_status + 32),
+                    (unsigned)pg_u32(plugin_status + 24), pg_u16(plugin_status + 8));
+                else ui_text(28, 203, UI_MUTED, "Select: Forget   L/R: Volume   Left/Right: Output");
                 if (have_audio_diagnostics && !audio[54] && audio_diagnostics[39]) {
                     snprintf(message, sizeof(message), "PSP capture unavailable (hooks %04X). Update PRX and reboot.",
                         pg_u16(audio_diagnostics + 36));
@@ -661,6 +680,14 @@ int main(void)
             for (unsigned i = first; i < 7 && i < first + 6; ++i)
                 ui_row(i - first, system_selection == i, system_items[i], NULL);
             hint = "Up/Down Select   X Open / Apply   O Back";
+        }
+        if (screen == 8 && tone_finished) {
+            if (tone_error) snprintf(message, sizeof(message), "Tone failed: step %u, error %08X, %u blocks.",
+                tone_stage, (unsigned)tone_error, tone_blocks);
+            else {
+                snprintf(message, sizeof(message), "Tone completed: %u blocks. Check PCM / sound / BT counts.", tone_blocks);
+                tone_finished = 0;
+            }
         }
         ui_end(hint, !available ? "Gateway unavailable. Reconnect USB to try again." : message);
         SceCtrlData pad; sceCtrlPeekBufferPositive(&pad, 1);
@@ -747,11 +774,8 @@ int main(void)
                 call(PG_AUDIO_VOLUME, &v, 1);
             }
             if (pressed & PSP_CTRL_CROSS) {
-                uint8_t output = 1;
-                if (audio[1] || call(PG_AUDIO_ROUTE_SET, &output, 1) == PG_OK) play_tone();
-                else snprintf(message, sizeof(message), !audio[6] ?
-                    "RemoteJoy audio USB link waiting. Audio is inside remotejoy-minus.prx." :
-                    "PSP audio capture unavailable. Update the PSP plugin and reboot.");
+                /* Test the selected output, including local speakers. */
+                play_tone();
             }
         } else if (screen == 10) {
             if (pressed & PSP_CTRL_UP) system_selection = (system_selection + 6) % 7;
