@@ -1,0 +1,1 @@
+#define PSP_AUDIO_FORMAT_MONO 0x10

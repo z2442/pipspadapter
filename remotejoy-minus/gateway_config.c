@@ -1,5 +1,6 @@
 /* Dedicated configuration function. Only RemoteJoy activates the USB bus. */
 #include "gateway_config.h"
+#include "gateway_audio.h"
 #include "gateway_protocol.h"
 #include <pspkernel.h>
 #include <pspsdk.h>
@@ -191,11 +192,18 @@ int picoGatewayExchange(const void *input, void *output, unsigned timeout_ms)
     SceUInt timeout = timeout_ms * 1000;
     if (!started || mutex < 0 || sceKernelWaitSema(mutex, 1, &timeout) < 0)
         goto done;
-    if (!attached && !(api.get_state() & PSP_USB_CONNECTION_ESTABLISHED))
-        goto unlock;
     memcpy(request_buffer, input, PG_PACKET);
     if (!pg_decode(request_buffer, PG_PACKET, false))
         goto unlock;
+    if (request_buffer[5] == PG_PLUGIN_STATUS) {
+        uint8_t local[40];
+        bool valid = pg_u16(request_buffer + 10) == 0;
+        if (valid) gateway_audio_status(local);
+        pg_encode(response_buffer,PG_PLUGIN_STATUS,pg_u16(request_buffer + 8),true,
+            valid ? PG_OK : PG_INVALID,valid ? local : NULL,valid ? sizeof(local) : 0);
+        memcpy(output,response_buffer,PG_PACKET); result = 0; goto unlock;
+    }
+    if (!attached && !(api.get_state() & PSP_USB_CONNECTION_ESTABLISHED)) goto unlock;
     unsigned deadline = sceKernelGetSystemTimeLow() + timeout_ms * 1000;
     sceKernelClearEventFlag(event, 0);
     /* Arm the response before sending a command. The host can answer as soon

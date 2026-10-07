@@ -436,27 +436,53 @@ static int command_xchg(void *outcmd, int outcmdlen, void *incmd, int incmdlen)
 }
 
 #if RJM_GATEWAY
-int rjmUsbAudioSupported(void) { return g_usb_ready && g_audio_supported; }
+int rjmUsbAudioUSBReady(void) { return g_usb_ready; }
+unsigned rjmUsbAudioCapabilities(void) { return g_audio_supported; }
+int rjmUsbAudioSupported(void) { return g_usb_ready && (g_audio_supported & 2); }
+int rjmUsbAudioDiagnosticsSupported(void) { return g_audio_supported & 4; }
+static volatile unsigned audio_usb_stage;
+static volatile int audio_usb_error;
+void rjmUsbAudioTransferStatus(unsigned *stage, int *error)
+{ *stage = audio_usb_stage; *error = audio_usb_error; }
 int rjmUsbAudioExchange(void *packet, unsigned length, unsigned *flags)
 {
     static unsigned char reply[64] __attribute__((aligned(64)));
     SceUInt timeout = 10000;
-    int result = 0;
-    if (!rjmUsbAudioSupported() || sceKernelWaitSema(g_bus_sema,1,&timeout) < 0) return 0;
-    /* Arm the acknowledgement first; all waits are bounded for detach/unload. */
-    if (set_bulkout_req(reply,12) < 0 || set_bulkin_req(packet,length) < 0) goto cancel;
+    u32 completed = 0;
+    int result = 0, ret;
+    audio_usb_stage = 1; audio_usb_error = 0;
+    if (!rjmUsbAudioSupported()) return 0;
+    ret = sceKernelWaitSema(g_bus_sema,1,&timeout);
+    if (ret < 0) { audio_usb_error = ret; return 0; }
+    audio_usb_stage = 2;
+    ret = set_bulkout_req(reply,12);
+    if (ret < 0) goto failed;
+    audio_usb_stage = 3;
+    ret = set_bulkin_req(packet,length);
+    if (ret < 0) goto failed;
+    audio_usb_stage = 4;
     timeout = 40000;
-    if (sceKernelWaitEventFlag(g_trans_event,USB_TRANSEVENT_BULKIN_DONE,
-        PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR,NULL,&timeout) < 0 ||
-        g_bulkin_req.retcode || g_bulkin_req.recvsize != length) goto cancel;
+    ret = sceKernelWaitEventFlag(g_trans_event,USB_TRANSEVENT_BULKIN_DONE,
+        PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR,&completed,&timeout);
+    if (ret < 0) goto failed;
+    ret = g_bulkin_req.retcode;
+    if (ret || g_bulkin_req.recvsize != length) { if (!ret) ret = -1; goto failed; }
+    audio_usb_stage = 5;
     timeout = 40000;
-    if (sceKernelWaitEventFlag(g_trans_event,USB_TRANSEVENT_BULKOUT_DONE,
-        PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR,NULL,&timeout) < 0 ||
-        g_bulkout_req.retcode || g_bulkout_req.recvsize != 12) goto cancel;
+    ret = sceKernelWaitEventFlag(g_trans_event,USB_TRANSEVENT_BULKOUT_DONE,
+        PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR,&completed,&timeout);
+    if (ret < 0) goto failed;
+    ret = g_bulkout_req.retcode;
+    if (ret || g_bulkout_req.recvsize != 12) { if (!ret) ret = -1; goto failed; }
+    audio_usb_stage = 6;
     sceKernelDcacheInvalidateRange(reply,sizeof(reply));
-    if (*(unsigned *)reply != HOSTFS_MAGIC || *(unsigned *)(reply + 4) != 0x8ffc0002u) goto cancel;
-    *flags = *(unsigned *)(reply + 8); result = 1; goto done;
-cancel:
+    if (*(unsigned *)reply != HOSTFS_MAGIC || *(unsigned *)(reply + 4) != 0x8ffc0002u) {
+        ret = -2; goto failed;
+    }
+    *flags = *(unsigned *)(reply + 8); result = 1;
+    audio_usb_stage = 7; goto done;
+failed:
+    audio_usb_error = ret;
     g_sceUsbbdReqCancelAll(&g_endp[1]); g_sceUsbbdReqCancelAll(&g_endp[2]);
 done:
     sceKernelSignalSema(g_bus_sema,1); return result;
@@ -481,7 +507,7 @@ static int send_hello_cmd(void)
 		return 0;
 	}
 #if RJM_GATEWAY
-    g_audio_supported = (resp.extralen & 2) != 0;
+    g_audio_supported = resp.extralen & 6;
 #endif
 	rjmLogHex("usb hello resp extralen ", resp.extralen);
 	rjmLogHex("usb context is_pops ", g_is_pops_context);
@@ -827,7 +853,7 @@ int rjmUsbStart(void)
 	}
 	/* Keep offline configuration available even if Sony networking hooks failed. */
 	gateway_usb_autoconnect(0);
-    gateway_audio_start();
+    if (gateway_audio_start() < 0) rjmLogText("combined PRX audio worker start failed\n");
 #endif
 	ret = g_sceUsbActivate(HOSTFSDRIVER_PID);
 	rjmLogHex("sceUsbActivate ", ret);

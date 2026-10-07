@@ -61,7 +61,9 @@ static int call(unsigned command, const void *payload, unsigned len)
     return (int)code;
 }
 static bool available, audio_supported;
-static uint8_t audio[80];
+static uint8_t audio[80], audio_diagnostics[56], plugin_status[40];
+static bool have_plugin_status;
+static bool have_audio_diagnostics;
 static uint32_t stats[17];
 static char firmware[64] = "Unknown";
 struct BtDevice { uint8_t address[6]; int8_t rssi; char name[40]; };
@@ -78,6 +80,7 @@ static bool query(unsigned cmd, const void *p, unsigned n, void *out, unsigned s
 }
 static void refresh(void)
 {
+    have_plugin_status = query(PG_PLUGIN_STATUS, NULL, 0, plugin_status, sizeof(plugin_status));
     available = query(PG_STATUS, NULL, 0, status, sizeof(status));
     if (!available) { memset(status, 0, sizeof(status)); return; }
     status[38] = status[103] = status[151] = 0;
@@ -470,6 +473,7 @@ static void update(unsigned screen)
         audio_supported = query(PG_AUDIO_STATUS, NULL, 0, audio, sizeof(audio));
         if (!audio_supported) memset(audio, 0, sizeof(audio));
         audio[53] = 0;
+        have_audio_diagnostics = audio_supported && query(PG_AUDIO_DIAGNOSTICS, NULL, 0, audio_diagnostics, sizeof(audio_diagnostics));
         if (screen == 9 && audio_supported) bt_results(true);
     }
     if (screen == 3) {
@@ -589,8 +593,12 @@ int main(void)
         } else if (screen == 6) {
             ui_value(0, "Pico firmware", firmware);
             snprintf(value, sizeof(value), "%u", PG_VERSION); ui_value(1, "Config protocol", value);
-            ui_value(2, "Companion app", "Pico Gateway 1.5.1");
+            ui_value(2, "Companion app", "Pico Gateway 1.5.4");
             ui_value(3, "Update files", "PRX + UF2 + EBOOT.PBP");
+            if (have_plugin_status) {
+                snprintf(value, sizeof(value), "RemoteJoy %u.%u.%u", plugin_status[0], plugin_status[1], plugin_status[2]);
+                ui_value(4, "Combined audio PRX", value);
+            } else ui_value(4, "Combined audio PRX", "Version unavailable");
         } else if (screen == 7) {
             ui_value(0, "USB networking", status[52] ? "Mounted" : "Unavailable");
             ui_value(1, "Controller link", status[53] ? "Connected" : "Unavailable");
@@ -606,11 +614,44 @@ int main(void)
                 ui_value(1, "Connection", audio[0] < 6 ? audio_states[audio[0]] : "Unknown");
                 ui_value(2, "Audio output", !audio[1] ? "PSP speakers" : audio[1] == 1 ? "Bluetooth headphones" : "Headphones + PSP speakers");
                 snprintf(value, sizeof(value), "%u%%", audio[2]); ui_value(3, "Headphone volume", value);
-                ui_value(4, "PSP audio capture", !audio[6] ? "Waiting for plugin" : !audio[54] ? "Unavailable on this firmware" : "Ready (44.1 kHz stereo)");
+                const char *capture_status = !audio[6] ? "USB audio link waiting" : !audio[54] ? "Audio APIs unavailable" : "Ready (44.1 kHz stereo)";
+                if (have_plugin_status) {
+                    if (!plugin_status[4]) capture_status = "Combined PRX worker stopped";
+                    else if (!plugin_status[5]) capture_status = "PSP audio APIs unavailable";
+                    else if (!plugin_status[6]) capture_status = "RemoteJoy USB handshake waiting";
+                    else if (!(plugin_status[7] & 2)) capture_status = "Pico needs audio firmware";
+                    else if (!audio[6]) capture_status = "Capture ready / USB link waiting";
+                }
+                ui_value(4, "PSP audio capture", capture_status);
                 snprintf(value, sizeof(value), "%u packets / %u drops", (unsigned)pg_u32(audio + 56), (unsigned)pg_u32(audio + 64));
+                if (have_audio_diagnostics) {
+                    snprintf(value, sizeof(value), "%u PCM / %u sound / %u BT",
+                        (unsigned)pg_u32(audio_diagnostics), (unsigned)pg_u32(audio_diagnostics + 4),
+                        (unsigned)pg_u32(audio_diagnostics + 16));
+                }
+                if (!audio[6] && have_plugin_status) {
+                    snprintf(value, sizeof(value), "%u tries / %u replies / step %u",
+                        (unsigned)pg_u32(plugin_status + 12), (unsigned)pg_u32(plugin_status + 16), plugin_status[34]);
+                }
                 ui_value(5, "Audio stream", value);
+                if (!audio[6]) {
+                    if (have_plugin_status) snprintf(message, sizeof(message),
+                        "PRX %u.%u.%u worker:%u capture:%u USB:%u caps:%u error:%08X",
+                        plugin_status[0],plugin_status[1],plugin_status[2],plugin_status[4],plugin_status[5],
+                        plugin_status[6],plugin_status[7],(unsigned)pg_u32(plugin_status + 36));
+                    else snprintf(message, sizeof(message), "Loaded PRX status query failed; open System / Firmware.");
+                }
                 ui_text(28, 203, UI_MUTED, "Select: Forget   L/R: Volume   Left/Right: Output");
-                if (audio[7]) {
+                if (have_audio_diagnostics && !audio[54] && audio_diagnostics[39]) {
+                    snprintf(message, sizeof(message), "PSP capture unavailable (hooks %04X). Update PRX and reboot.",
+                        pg_u16(audio_diagnostics + 36));
+                } else if (have_audio_diagnostics && audio[1] && audio_diagnostics[38]) {
+                    static const char *reasons[] = {"", "Audio channel not tracked", "PCM buffer rejected",
+                        "Audio mixer busy", "Audio mixer full", "Audio syscall hooks unavailable"};
+                    unsigned reason = audio_diagnostics[38];
+                    snprintf(message, sizeof(message), "%s. X tests PSP capture.",
+                        reason < 6 ? reasons[reason] : "PSP capture error");
+                } else if (audio[7]) {
                     snprintf(message, sizeof(message), "Headphone error 0x%02X. Check pairing mode and retry.", audio[7]);
                 }
             }
@@ -672,7 +713,7 @@ int main(void)
             if (pressed & PSP_CTRL_CROSS) {
                 if (is_audio && *selected < total) {
                     if (call(PG_AUDIO_PAIR, devices[*selected].address, 6) == PG_OK) {
-                        screen = 8; snprintf(message, sizeof(message), "Pairing... choose Bluetooth output once connected.");
+                        screen = 8; snprintf(message, sizeof(message), "Pairing... headphone output starts when audio capture is ready.");
                     }
                 } else if (!is_audio) {
                     uint8_t p[7] = {slot};
@@ -695,14 +736,23 @@ int main(void)
             if (pressed & PSP_CTRL_SELECT) confirm = 20;
             if (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) {
                 uint8_t output = (audio[1] + ((pressed & PSP_CTRL_RIGHT) ? 1 : 2)) % 3;
-                call(PG_AUDIO_ROUTE_SET, &output, 1);
+                if (call(PG_AUDIO_ROUTE_SET, &output, 1) == PG_UNSUPPORTED)
+                    snprintf(message, sizeof(message), !audio[6] ?
+                        "RemoteJoy audio USB link waiting. Audio is inside remotejoy-minus.prx." :
+                        "PSP audio capture unavailable. Replace PRX, then reboot.");
             }
             if (pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) {
                 int vol = audio[2] + ((pressed & PSP_CTRL_RTRIGGER) ? 5 : -5);
                 uint8_t v = vol < 0 ? 0 : vol > 100 ? 100 : vol;
                 call(PG_AUDIO_VOLUME, &v, 1);
             }
-            if (pressed & PSP_CTRL_CROSS) play_tone();
+            if (pressed & PSP_CTRL_CROSS) {
+                uint8_t output = 1;
+                if (audio[1] || call(PG_AUDIO_ROUTE_SET, &output, 1) == PG_OK) play_tone();
+                else snprintf(message, sizeof(message), !audio[6] ?
+                    "RemoteJoy audio USB link waiting. Audio is inside remotejoy-minus.prx." :
+                    "PSP audio capture unavailable. Update the PSP plugin and reboot.");
+            }
         } else if (screen == 10) {
             if (pressed & PSP_CTRL_UP) system_selection = (system_selection + 6) % 7;
             if (pressed & PSP_CTRL_DOWN) system_selection = (system_selection + 1) % 7;

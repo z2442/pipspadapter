@@ -63,6 +63,10 @@ static bool queue_event(int32_t type, uint32_t value);
 static bool queue_button_changes(int player, uint32_t current, uint32_t previous);
 static void process_queue(void);
 static void context_read(tuh_xfer_t *xfer);
+static void hostfs_task(void);
+enum HostFsPhase { FS_IDLE, FS_READ_PENDING, FS_READING, FS_REPLY_PENDING, FS_REPLYING };
+static enum HostFsPhase g_hostfs_phase;
+static uint32_t g_hostfs_retry, g_hostfs_deadline;
 
 static uint16_t le16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
 static uint32_t le32(const uint8_t *p) {
@@ -80,6 +84,7 @@ static void reset_host(void)
     memset(&g_async_desc, 0, sizeof(g_async_desc));
     g_handshake_started = g_handshake_complete = g_xfer_busy = false;
     g_sending_magic = g_waiting_hello = false;
+    g_hostfs_phase = FS_IDLE;
     g_head = g_tail = 0;
     g_transfer_kind = TRANSFER_NONE;
     memset(g_axis_pending, 0, sizeof(g_axis_pending));
@@ -275,20 +280,32 @@ static void hello_response_sent(tuh_xfer_t *xfer)
         g_last[i].buttons = 0; g_last[i].x = g_last[i].y = 128; g_last[i].connected = false;
     }
     memset(g_cmd_buf, 0, sizeof(g_cmd_buf));
-    submit(g_eps.bulk_in, g_cmd_buf, HOSTFS_CMD_SIZE, context_read);
+    g_hostfs_phase = FS_READ_PENDING;
+    g_hostfs_retry = 0;
+    hostfs_task();
 }
 
 static void context_response_sent(tuh_xfer_t *xfer)
 {
-    if (g_handshake_complete && xfer->daddr == g_daddr && xfer->result == XFER_RESULT_SUCCESS)
-        submit(g_eps.bulk_in, g_cmd_buf, sizeof(g_cmd_buf), context_read);
+    if (!g_handshake_complete || xfer->daddr != g_daddr || g_hostfs_phase != FS_REPLYING) return;
+    if (xfer->result == XFER_RESULT_SUCCESS && xfer->actual_len == HOSTFS_CMD_SIZE) {
+        g_hostfs_phase = FS_READ_PENDING;
+        g_hostfs_retry = 0;
+    } else {
+        ++usb_errors;
+        g_hostfs_phase = FS_REPLY_PENDING;
+        g_hostfs_retry = to_ms_since_boot(get_absolute_time()) + 10;
+    }
 }
 
 static void context_read(tuh_xfer_t *xfer)
 {
-    if (!g_handshake_complete || xfer->daddr != g_daddr ||
-        xfer->result != XFER_RESULT_SUCCESS || xfer->actual_len < HOSTFS_CMD_SIZE ||
-        le32(g_cmd_buf) != RJM_HOSTFS_MAGIC) return;
+    if (!g_handshake_complete || xfer->daddr != g_daddr || g_hostfs_phase != FS_READING) return;
+    g_hostfs_phase = FS_READ_PENDING;
+    if (xfer->result != XFER_RESULT_SUCCESS || xfer->actual_len < HOSTFS_CMD_SIZE ||
+        xfer->actual_len > sizeof(g_cmd_buf) || le32(g_cmd_buf) != RJM_HOSTFS_MAGIC) {
+        ++usb_errors; g_hostfs_retry = to_ms_since_boot(get_absolute_time()) + 10; return;
+    }
     uint32_t command = le32(g_cmd_buf + 4), value;
     if (command == RJM_HOSTFS_CMD_CONTEXT && xfer->actual_len == HOSTFS_CMD_SIZE) {
         value = le32(g_cmd_buf + 8);
@@ -297,9 +314,40 @@ static void context_read(tuh_xfer_t *xfer)
         cyw43_arch_lwip_begin();
         value = gw_audio_receive(g_cmd_buf, xfer->actual_len);
         cyw43_arch_lwip_end();
-    } else return;
-    size_t length = rjm_build_hostfs_response(g_cmd_buf, command, value);
-    submit(g_eps.bulk_cmd, g_cmd_buf, (uint16_t)length, context_response_sent);
+    } else { ++usb_errors; return; }
+    rjm_build_hostfs_response(g_cmd_buf, command, value);
+    g_hostfs_phase = FS_REPLY_PENDING;
+    g_hostfs_retry = 0;
+}
+
+static void hostfs_task(void)
+{
+    if (!g_handshake_complete || g_hostfs_phase == FS_IDLE) return;
+    uint32_t now = to_ms_since_boot(get_absolute_time());
+    if ((g_hostfs_phase == FS_READING || g_hostfs_phase == FS_REPLYING) &&
+        (int32_t)(now - g_hostfs_deadline) >= 0) {
+        bool reply = g_hostfs_phase == FS_REPLYING;
+        if (tuh_edpt_abort_xfer(g_daddr,reply ? g_eps.bulk_cmd : g_eps.bulk_in)) {
+            g_hostfs_phase = reply ? FS_REPLY_PENDING : FS_READ_PENDING;
+            g_hostfs_retry = now + 10;
+            if (reply) ++usb_errors;
+        } else {
+            g_hostfs_deadline = now + 250;
+        }
+        return; /* Drain completion events before reusing the DMA buffer. */
+    }
+    if ((int32_t)(now - g_hostfs_retry) < 0) return;
+    if (g_hostfs_phase == FS_READ_PENDING) {
+        if (submit(g_eps.bulk_in,g_cmd_buf,sizeof(g_cmd_buf),context_read)) {
+            g_hostfs_phase = FS_READING;
+            g_hostfs_deadline = now + 2000;
+        } else g_hostfs_retry = now + 10;
+    } else if (g_hostfs_phase == FS_REPLY_PENDING) {
+        if (submit(g_eps.bulk_cmd,g_cmd_buf,HOSTFS_CMD_SIZE,context_response_sent)) {
+            g_hostfs_phase = FS_REPLYING;
+            g_hostfs_deadline = now + 250;
+        } else g_hostfs_retry = now + 10;
+    }
 }
 
 static void hello_read(tuh_xfer_t *xfer)
@@ -309,7 +357,7 @@ static void hello_read(tuh_xfer_t *xfer)
         le32(g_xfer_buf) != RJM_HOSTFS_MAGIC || le32(g_xfer_buf + 4) != RJM_HOSTFS_CMD_HELLO ||
         le32(g_xfer_buf + 8) != 0) { g_status = "HostFS応答エラー"; return; }
     size_t length = rjm_build_hostfs_response(g_xfer_buf, RJM_HOSTFS_CMD_HELLO,
-                                               RJM_HOSTFS_CAP_CONTEXT | PG_AUDIO_CAPABILITY);
+                                               RJM_HOSTFS_CAP_CONTEXT | PG_AUDIO_CAPABILITY | PG_AUDIO_DIAGNOSTIC_CAPABILITY);
     submit(g_eps.bulk_cmd, g_xfer_buf, (uint16_t)length, hello_response_sent);
 }
 
@@ -449,6 +497,7 @@ void rjm_psp_host_task(void)
     tuh_task();
     /* Submit controller traffic first, then configuration and networking. */
     process_queue();
+    hostfs_task();
     gw_config_usb_task();
     gw_usbnet_task();
 }

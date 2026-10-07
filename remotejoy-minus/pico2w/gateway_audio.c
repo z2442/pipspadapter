@@ -20,7 +20,10 @@ static uint8_t sdp_record[150], encoded[768];
 static uint16_t encoded_bytes, encoded_frames;
 static uint32_t scan_end, connect_end, reconnect_at, pcm_at, next_encode, timestamp;
 static uint32_t packets, underruns, drops, sequence, usb_at, sent_at;
-static bool have_sequence, primed, media_sent;
+static bool have_sequence, primed, media_sent, route_after_pair, psp_diagnostics;
+static uint32_t input_blocks, signal_blocks, psp_blocks, psp_drops, probe_at;
+static uint16_t psp_peak, input_peak, psp_hooks;
+static uint8_t psp_reason;
 static unsigned encode_fraction;
 static bool inquiry_active;
 static int name_index = -1;
@@ -182,6 +185,7 @@ static void a2dp_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
     case A2DP_SUBEVENT_STREAM_STARTED:
         if (a2dp_subevent_stream_started_get_a2dp_cid(p) != cid) break;
         streaming = true; state = 4; connect_end = 0; flush();
+        if (route_after_pair && usb_seen && capture_ready) { route = 1; route_after_pair = false; }
         break;
     case A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW:
         if (a2dp_subevent_streaming_can_send_media_packet_now_get_a2dp_cid(p) != cid) break;
@@ -243,7 +247,7 @@ void gw_audio_init(void)
 void gw_audio_usb_reset(void)
 {
     cyw43_arch_lwip_begin();
-    usb_seen = capture_ready = have_sequence = false;
+    usb_seen = capture_ready = have_sequence = psp_diagnostics = false;
     flush();
     cyw43_arch_lwip_end();
 }
@@ -252,19 +256,36 @@ uint32_t gw_audio_receive(const uint8_t *p, unsigned length)
     if (!pg_audio_packet_valid(p, length)) { ++drops; return 0; }
     usb_seen = true; usb_at = now_ms();
     capture_ready = (pg_u32(p + 12) & 0x80000000u) != 0;
-    unsigned frames = pg_u32(p + 8);
-    uint32_t flags = streaming && route && capture_ready ? PG_AUDIO_ROUTE : 0;
-    if (flags && route == 1 && media_sent && now_ms() - sent_at < 300) flags |= PG_AUDIO_MUTE;
-    if (!frames || !flags) return flags;
     uint32_t seq = pg_u32(p + 12) & 0x7fffffffu;
     if (have_sequence && seq != ((sequence + 1) & 0x7fffffffu)) ++drops;
     sequence = seq; have_sequence = true;
+    unsigned frames = pg_u32(p + 8);
+    if (route_after_pair && streaming && capture_ready) { route = 1; route_after_pair = false; flush(); }
+    if (!frames) {
+        probe_at = now_ms();
+        if (length == 32) {
+            psp_blocks = pg_u32(p + 16); psp_drops = pg_u32(p + 20);
+            psp_peak = pg_u16(p + 24); psp_hooks = pg_u16(p + 26); psp_reason = p[28];
+            psp_diagnostics = true;
+        }
+    }
+    uint32_t flags = streaming && route && capture_ready ? PG_AUDIO_ROUTE : 0;
+    if (flags && route == 1 && media_sent && now_ms() - sent_at < 300) flags |= PG_AUDIO_MUTE;
+    if (!frames || !flags) return flags;
     if (used + frames > PCM_SIZE) { read_at = (read_at + frames) % PCM_SIZE; used -= frames; ++drops; }
+    bool signal = false;
+    ++input_blocks;
     for (unsigned i = 0; i < frames; ++i) {
         unsigned at = (read_at + used++) % PCM_SIZE;
-        for (unsigned ch = 0; ch < 2; ++ch)
-            pcm[at][ch] = (int32_t)(int16_t)pg_u16(p + 16 + i * 4 + ch * 2) * volume / 100;
+        for (unsigned ch = 0; ch < 2; ++ch) {
+            int sample = (int16_t)pg_u16(p + 16 + i * 4 + ch * 2);
+            unsigned peak = sample < 0 ? -sample : sample;
+            if (peak > input_peak) input_peak = peak;
+            if (sample) signal = true;
+            pcm[at][ch] = sample * volume / 100;
+        }
     }
+    if (signal) ++signal_blocks;
     pcm_at = now_ms();
     return flags;
 }
@@ -287,6 +308,18 @@ uint16_t gw_audio_command(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *ou
         pg_w32(out + 68, PG_AUDIO_RATE);
         pg_w32(out + 72, pcm_at ? now_ms() - pcm_at : UINT32_MAX);
         *len = 80; return PG_OK;
+    case PG_AUDIO_DIAGNOSTICS:
+        if (n) return PG_INVALID;
+        memset(out,0,56);
+        pg_w32(out,input_blocks); pg_w32(out + 4,signal_blocks);
+        pg_w32(out + 8,psp_blocks); pg_w32(out + 12,psp_drops);
+        pg_w32(out + 16,packets); pg_w32(out + 20,drops); pg_w32(out + 24,underruns);
+        pg_w32(out + 28,pcm_at ? now_ms() - pcm_at : UINT32_MAX);
+        pg_w16(out + 32,psp_peak); pg_w16(out + 34,input_peak); pg_w16(out + 36,psp_hooks);
+        out[38] = psp_reason; out[39] = psp_diagnostics;
+        pg_w32(out + 40,media_sent ? now_ms() - sent_at : UINT32_MAX);
+        pg_w32(out + 44,usb_seen ? now_ms() - probe_at : UINT32_MAX);
+        *len = 56; return PG_OK;
     case PG_AUDIO_SCAN:
         if (n) return PG_INVALID;
         if (scanning || state == 2 || gw_bt_scan_requested() || rjm_portal_pairing_slot() >= 0)
@@ -314,14 +347,14 @@ uint16_t gw_audio_command(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *ou
         struct RjmPortalSlot slots[2]; rjm_portal_get_slots(slots);
         for (unsigned j = 0; j < 2; ++j)
             if (slots[j].assigned && !memcmp(p, slots[j].address, 6)) return PG_INVALID;
-        selected = results[i]; target_valid = true; saved = false; /* persisted only after stream open */
+        selected = results[i]; target_valid = true; saved = false; route_after_pair = true; /* persisted only after stream open */
         gap_drop_link_key_for_bd_addr(selected.address);
         stop_discovery(); error = 0; state = 1; connect(); return error ? PG_FAILED : PG_OK;
     }
     case PG_AUDIO_FORGET:
         if (n) return PG_INVALID;
         if (!store(true)) return PG_FAILED;
-        route = 0; stop_discovery();
+        route = 0; route_after_pair = false; stop_discovery();
         if (cid) a2dp_source_disconnect(cid);
         gap_drop_link_key_for_bd_addr(selected.address);
         saved = target_valid = false; state = 0; flush(); return PG_OK;
@@ -329,7 +362,7 @@ uint16_t gw_audio_command(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *ou
         if (n != 1 || p[0] > 2) return PG_INVALID;
         if (p[0] && !target_valid) return PG_NOT_FOUND;
         if (p[0] && (!usb_seen || !capture_ready)) return PG_UNSUPPORTED;
-        route = p[0]; flush();
+        route_after_pair = false; route = p[0]; flush();
         if (route) {
             connect();
             if (cid && state == 3) a2dp_source_start_stream(cid, seid);
@@ -342,7 +375,7 @@ uint16_t gw_audio_command(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *ou
         if (n) return PG_INVALID;
         stop_discovery();
         if (state == 2 && cid) {
-            a2dp_source_disconnect(cid); route = 0; flush();
+            a2dp_source_disconnect(cid); route = 0; route_after_pair = false; flush();
         }
         rjm_controller_update_scan_state(); return PG_OK;
     default: return PG_UNSUPPORTED;
@@ -353,7 +386,7 @@ void gw_audio_task(void)
     cyw43_arch_lwip_begin();
     uint32_t now = now_ms();
     if (usb_seen && now - usb_at > 500) {
-        usb_seen = capture_ready = have_sequence = false; flush();
+        usb_seen = capture_ready = have_sequence = psp_diagnostics = false; flush();
     }
     if (scanning && (int32_t)(now - scan_end) >= 0) {
         stop_discovery(); rjm_controller_update_scan_state();

@@ -49,5 +49,6 @@ bool pg_audio_packet_valid(const uint8_t *p, size_t n)
     if (!p || n < 16 || pg_u32(p) != PG_AUDIO_MAGIC || pg_u32(p + 4) != PG_AUDIO_COMMAND)
         return false;
     unsigned frames = pg_u32(p + 8);
-    return (frames == 0 || frames == PG_AUDIO_FRAMES) && n == 16u + frames * 4;
+    return frames == 0 ? (n == 16 || n == 32) :
+        frames == PG_AUDIO_FRAMES && n == PG_AUDIO_PACKET;
 }

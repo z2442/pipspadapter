@@ -7,3 +7,8 @@
 *.PBP
 PARAM.SFO
 artifacts/
+
+# Disposable build and Python cache outputs
+.build/
+__pycache__/
+*.py[cod]

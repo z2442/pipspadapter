@@ -76,6 +76,12 @@ static uint16_t command(uint8_t cmd, const void *p, unsigned n)
     uint8_t out[240]; uint16_t len;
     return gw_audio_command(cmd, p, n, out, &len);
 }
+static uint32_t wire_sequence;
+static uint32_t receive(uint8_t *p,unsigned n)
+{
+    pg_w32(p + 12,(pg_u32(p + 12) & 0x80000000u) | wire_sequence++);
+    return gw_audio_receive(p,n);
+}
 static void event(uint8_t kind)
 {
     uint8_t p[20] = {HCI_EVENT_A2DP_META, 18, kind, 7, 0, 1};
@@ -122,34 +128,44 @@ int main(void)
     uint8_t packet[PG_AUDIO_PACKET] = {0};
     pg_w32(packet, PG_AUDIO_MAGIC); pg_w32(packet + 4, PG_AUDIO_COMMAND);
     pg_w32(packet + 12, 0x80000000u);
-    assert(!gw_audio_receive(packet, 16) && capture_ready);
+    assert(receive(packet, 16) == PG_AUDIO_ROUTE && capture_ready && route == 1); /* Pairing selects headphones. */
     assert(command(PG_AUDIO_ROUTE_SET, &mode, 1) == PG_OK);
-    assert(gw_audio_receive(packet, 16) == PG_AUDIO_ROUTE); /* Keep speakers until media is sent. */
+    assert(receive(packet, 16) == PG_AUDIO_ROUTE); /* Keep speakers until media is sent. */
     mode = 2; assert(command(PG_AUDIO_ROUTE_SET, &mode, 1) == PG_OK);
-    assert(gw_audio_receive(packet, 16) == PG_AUDIO_ROUTE);
+    assert(receive(packet, 16) == PG_AUDIO_ROUTE);
     pg_w32(packet + 8, PG_AUDIO_FRAMES);
     for (unsigned i = 0; i < PG_AUDIO_FRAMES; ++i) {
         pg_w16(packet + 16 + i * 4, i * 50); pg_w16(packet + 18 + i * 4, -(int)i * 50);
     }
     for (unsigned i = 0; i < 8; ++i) {
         pg_w32(packet + 12, 0x80000000u | i);
-        assert(gw_audio_receive(packet, sizeof(packet)) == PG_AUDIO_ROUTE);
+        assert(receive(packet, sizeof(packet)) == PG_AUDIO_ROUTE);
     }
     assert(used == 2016 && pcm[1][0] == 37 && pcm[1][1] == -37);
     for (unsigned i = 0; i < 4; ++i) { mock_audio_us += 2903; gw_audio_task(); }
     assert(send_pending && encoded_frames == 4);
     event(A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW);
     assert(sends == 1 && packets == 1 && timestamp == 512);
+    /* Diagnostics travel during playback without being counted as missing PCM. */
+    uint8_t diagnostic[32] = {0};
+    pg_w32(diagnostic,PG_AUDIO_MAGIC); pg_w32(diagnostic + 4,PG_AUDIO_COMMAND);
+    pg_w32(diagnostic + 12,0x80000000u); pg_w32(diagnostic + 16,8);
+    pg_w32(diagnostic + 20,2); pg_w16(diagnostic + 24,12000); pg_w16(diagnostic + 26,0x01ef);
+    uint32_t before_diagnostic = drops;
+    assert(receive(diagnostic,sizeof(diagnostic)) == PG_AUDIO_ROUTE && drops == before_diagnostic);
+    assert(gw_audio_command(PG_AUDIO_DIAGNOSTICS,NULL,0,listed,&listed_size) == PG_OK && listed_size == 56);
+    assert(pg_u32(listed) == 8 && pg_u32(listed + 4) == 8 && pg_u32(listed + 8) == 8);
+    assert(pg_u16(listed + 32) == 12000 && pg_u16(listed + 36) == 0x01ef && listed[39]);
     unsigned retained = used; uint32_t rejected = drops;
-    assert(!gw_audio_receive(packet, 1000) && used == retained && drops == rejected + 1);
-    for (unsigned i = 8; i < 100; ++i) { pg_w32(packet + 12, 0x80000000u | i); gw_audio_receive(packet, sizeof(packet)); }
+    assert(!receive(packet, 1000) && used == retained && drops == rejected + 1);
+    for (unsigned i = 8; i < 100; ++i) { pg_w32(packet + 12, 0x80000000u | i); receive(packet, sizeof(packet)); }
     assert(used <= PCM_SIZE && drops > 1);
     mode = 101; assert(command(PG_AUDIO_VOLUME, &mode, 1) == PG_INVALID);
     mode = 0; assert(command(PG_AUDIO_ROUTE_SET, &mode, 1) == PG_OK && used == 0);
-    assert(!gw_audio_receive(packet, sizeof(packet)) && used == 0);
+    assert(!receive(packet, sizeof(packet)) && used == 0);
     mode = 1; assert(command(PG_AUDIO_ROUTE_SET, &mode, 1) == PG_OK);
     event(A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED);
-    assert(!cid && !streaming && !gw_audio_receive(packet, 16)); /* Local playback on link loss. */
+    assert(!cid && !streaming && !receive(packet, 16)); /* Local playback on link loss. */
     mock_audio_us += 6000000; gw_audio_task(); assert(cid == 7 && state == 2);
     assert(command(PG_AUDIO_CANCEL, NULL, 0) == PG_OK && !route && disconnects == 1);
     gw_audio_usb_reset(); assert(!usb_seen && !capture_ready && !used);

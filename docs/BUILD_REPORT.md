@@ -1,11 +1,91 @@
-# Build and verification — 2026-10-06
+# Build and verification — 2026-10-07
 
-**Build verified.** The user confirmed Internet access with 1.2 and reported
-32–64 KB/s downloads. After 1.3 they reported PSP app crashes, intermittent Pico
-detection requiring cable reconnect and DHCP failures requiring Pico reboot.
-Firmware/plugin/app 1.4 build and pass native regression checks. Crash-free PSP
-operation, recovery without reconnect/reboot, speed and controller coexistence
-still need hardware verification. No agent-operated physical tests were performed.
+## Audio transfer investigation — 1.5.4
+
+The user confirms working controllers and networking but no audio heartbeat.
+This diagnostic build exposes audio exchange attempts, replies, transfer step
+and the actual kernel/USB error in the Headphones screen. USB completion waits
+now supply an explicit result-bit output pointer. No hardware root cause or
+audible playback fix is claimed. The reported working controller connection
+narrows the investigation beyond initial enumeration and handshake.
+
+
+**1.5.3 builds and passes native regression checks.** The user confirmed that
+Galaxy Buds Live now pair, then reported no PSP audio and an Unsupported result
+when selecting Bluetooth output. Physical playback with this update still needs
+a user retest; no agent-operated hardware tests were performed.
+
+## Combined PRX status and USB recovery — 1.5.3
+
+Audio remains part of remotejoy-minus.prx. The app previously inferred a missing
+plugin from an absent Pico heartbeat, which could also mean a stalled USB link.
+Local command 04 now reports the combined PRX version, worker/capture health,
+USB capabilities and exchange counters without requiring a Pico transaction.
+The Firmware screen shows the loaded combined PRX version.
+
+The HostFS pump now retries rejected submissions and failed callbacks, preserves
+pending acknowledgements, and recovers timed-out reads/replies. Native tests
+exercise these failure paths, short legacy context packets and reset callbacks.
+Combined PSP plugin, companion and Pico cross-builds pass. Audio and full
+network/USB regression logs accompany this package. Audible hardware playback
+still requires retesting; this is not a confirmed diagnosis of the user's device.
+
+## Headphone capture fix — firmware/plugin/app 1.5.2
+
+The previous PSP installer required all twelve primary audio hooks to have
+relocatable first instructions. A missing optional export or a branch/jump in
+any prologue disabled the entire tap. The Pico then rejected headphone output
+because the capture-ready bit was absent. The reported Unsupported result is
+consistent with that guard; the exact failing export on the user's PSP is not
+known from a kernel log.
+
+The plugin now intercepts the CFW audio syscall table and calls the original
+Sony functions directly, preserving their entry instructions. Standard,
+SRC and Output2 capture groups are enabled independently; an optional missing
+API no longer disables working groups. If the audio driver is not loaded yet,
+the worker retries installation once per second. User cached/uncached RAM aliases
+are validated before copying PCM. Native tests run the actual hook wrappers,
+original-call forwarding, missing optional APIs, SRC-only availability, cached
+and uncached PCM, local mute/fallback, worker framing and old-host compatibility.
+Sony kernel and CFW execution remain hardware qualification items.
+
+New pairings request headphone output when stream/capture are ready. X test tone
+also selects Bluetooth output if necessary. Headphone status reports capture availability. A negotiated diagnostic probe reports PSP
+captured blocks, dropped blocks, PCM peak, installed hook mask and capture reason.
+The app shows USB PCM blocks, non-silent blocks and transmitted SBC packets, so
+silent transport no longer looks like successful sound capture. Diagnostic probes
+and PCM blocks share a sequence counter; probes do not create false drop counts.
+The old 80-byte audio status and 16-byte probe remain compatible.
+
+Verified: combined PSP PRX, Pico 2 W ELF/UF2, companion EBOOT with XMB icon;
+ASan/UBSan mixer/framing/PSP-hook/A2DP/real-SBC checks; descriptor, NAT/DHCP,
+lwIP ownership/queue and RP2350 cancellation/recovery regression suites. Builds
+emitted no compiler/import-fixup warnings. Codec sources use -fwrapv for their
+intentional signed arithmetic; application code retains full overflow sanitization.
+Pico size totals: 744,964 text/flash-accounted bytes, 162,828 BSS bytes. PSP plugin:
+36,824 text, 876 data and 148,440 BSS bytes. Detailed logs accompany the package.
+
+Install **all three components and reboot the PSP**, then open Headphones and
+press X. Capture should report Ready; PCM, sound and BT counters should increase
+while the tone plays. If Unsupported persists, record the capture message/hook
+mask and PSP model/CFW. If transport runs but sound stays zero, record the capture
+reason and whether X tone or only game audio fails. Physical stereo, suspend/app
+transitions, and concurrent controller/Wi-Fi/audio behavior still need testing.
+
+## Graphical companion and named discovery — 1.5 / 1.5.1
+
+The PSP app gained a framebuffer dashboard, card navigation, controller/headphone
+screens, status rows, scrolling named-device lists and an XMB icon. The first
+headphone scan did not find the user's Buds Live. Dedicated Classic GIAC scanning
+now avoids HID auto-connect/LIAC alternation, accepts unusual/missing device classes,
+requests missing remote names, and lists names, addresses and RSSI for up to 32
+devices. The user has since confirmed headphone pairing works. A2DP uses SBC
+stereo at 44.1 kHz with bounded PCM/encoding queues over existing RemoteJoy USB
+endpoints. The protocol and installation details are in AUDIO.md and PROTOCOL.md.
+
+Earlier network history: the user confirmed Internet access with 1.2, then
+reported crashes/intermittent Pico/DHCP behavior after 1.3. The 1.4 fixes below
+were build/native verified; broad physical stability remains a hardware check.
 
 ## Stability and recovery fixes — firmware/plugin 1.4
 

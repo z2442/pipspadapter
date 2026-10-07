@@ -61,6 +61,8 @@ int main(void)
     pg_w32(packet, PG_AUDIO_MAGIC); pg_w32(packet + 4, PG_AUDIO_COMMAND);
     pg_w32(packet + 8, 0); pg_w32(packet + 12, 0x80000000);
     assert(pg_audio_packet_valid(packet, 16));
+    assert(pg_audio_packet_valid(packet, 32));
+    assert(!pg_audio_packet_valid(packet, 31));
     pg_w32(packet + 8, PG_AUDIO_FRAMES);
     assert(pg_audio_packet_valid(packet, sizeof(packet)));
     for (unsigned n = 0; n < sizeof(packet); ++n) assert(!pg_audio_packet_valid(packet, n));

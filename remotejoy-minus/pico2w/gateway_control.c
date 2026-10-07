@@ -124,14 +124,14 @@ static void hci_event(uint8_t type, uint16_t channel, uint8_t *p, uint16_t n)
 static uint16_t execute(uint8_t cmd, const uint8_t *p, uint16_t n, uint8_t *out, uint16_t *size)
 {
     *size = 0;
-    if (cmd >= PG_AUDIO_STATUS && cmd <= PG_AUDIO_CANCEL)
+    if (cmd >= PG_AUDIO_STATUS && cmd <= PG_AUDIO_DIAGNOSTICS)
         return gw_audio_command(cmd, p, n, out, size);
     switch (cmd)
     {
     case PG_VERSION_GET:
         if (n)
             return PG_INVALID;
-        memcpy(out, "Pico Gateway 1.5.1", 18);
+        memcpy(out, "Pico Gateway 1.5.4", 18);
         *size = 18;
         return PG_OK;
     case PG_STATUS:

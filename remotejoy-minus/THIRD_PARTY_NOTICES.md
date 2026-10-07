@@ -50,3 +50,10 @@ The newer RP2350 EPX bulk scheduler is backported under TinyUSB's MIT License.
 See `pico2w/third_party/tinyusb-rp2/LICENSE` and `UPSTREAM.md` for the pinned
 revision and local short-packet RX modification. Include that license when
 redistributing the Pico firmware.
+
+## SBC audio encoder
+
+The Pico SDK's BTstack A2DP Source integration links the Bluedroid SBC encoder,
+Copyright (C) 1999–2012 Broadcom Corporation, under Apache License 2.0. Encoder
+headers retain their notices. The binary package includes that attribution and
+an Apache-2.0 license text alongside BTstack/Raspberry Pi license notices.

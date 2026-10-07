@@ -100,3 +100,22 @@ touchpads until the pairing tone, and scan from Headphones/Triangle.
   Device lists should preserve unique addresses, stay bounded and remain scrollable.
 
 Native tests cannot establish RF discovery, audibility or Sony kernel-hook safety.
+
+### Capture retest after Unsupported output (1.5.2)
+
+The user has confirmed Buds Live pairing. Replace all three components and reboot
+PSP. Press X on Headphones: Bluetooth output should select successfully and play
+the test tone. Record Ready/unavailable status and PCM / sound / BT counts. Verify
+cached and uncached user audio, standard/SRC/Output2 calls, newly paired automatic
+output, and speaker fallback. If Unsupported remains, record the hook mask and
+PSP model/CFW. If sound stays zero with increasing PCM/BT, record capture reason
+and whether X tone works. If sound increases but the buds stay silent, investigate
+SBC/AVDTP output and headphone volume instead of PSP capture.
+
+### 1.5.3 combined audio PRX retest
+
+Install all three matching files and reboot. System / Firmware should show
+RemoteJoy 1.5.3 as the combined audio PRX. No second audio plugin is needed.
+Pair/reconnect headphones, press X for a tone, then play PSP audio and observe
+PCM / sound / BT counters. Unplug/reconnect USB and verify audio recovers.
+Record the capture status if it waits for USB or reports unavailable APIs.

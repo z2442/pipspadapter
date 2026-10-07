@@ -38,6 +38,7 @@ started; poll status until connected or failed. Credentials are never returned.
 | `01` version | Empty | Firmware text, length-delimited |
 | `02` status | Empty | 152-byte status below |
 | `03` statistics | Empty | 17 little-endian u32 counters below |
+| `04` local plugin status | Empty | 40 bytes; handled by combined PSP PRX without USB |
 | `10` Wi-Fi scan | Empty | Empty; poll status for completion/count |
 | `11` Wi-Fi result | u8 index | SSID[33] including NUL, i16 RSSI LE, u8 security |
 | `12` Wi-Fi connect | u8 SSID length, u8 password length, u8 security, SSID bytes, password bytes | Empty |
@@ -150,3 +151,37 @@ loss/congestion. The kernel also gates mute on successful PCM capture and a
 heartbeat no older than 250 ms. Each transport wait is bounded to 40 ms, with
 10 ms semaphore acquisition. Old firmware never opts into this command and gets
 no audio packets. The endpoint composition remains unchanged.
+
+## Capture diagnostics and automatic route (1.5.2)
+
+Command `48` (empty request) returns 56 bytes: LE u32 counters at 0 USB PCM blocks,
+4 non-silent PCM blocks, 8 PSP capture blocks, 12 PSP capture drops, 16 A2DP media
+packets, 20 Pico drops, 24 underruns, 28 last PCM age in ms. LE u16 values at 32
+sampled PSP peak, 34 observed PCM peak, 36 installed syscall hook mask; byte 38
+capture reason (0 none, 1 untracked channel, 2 rejected buffer, 3 busy mixer,
+4 full mixer, 5 no capture APIs); byte 39 diagnostic probe seen. LE u32 ages at
+40 last successful media send and 44 last probe; 48–55 reserved zero. Unknown ages
+use all ones. Counters are cumulative for the current firmware session.
+
+HELLO capability bit `4` enables a 32-byte probe, still with frame count zero and
+original 16-byte header. Bytes 16/20 are LE u32 PSP captured/dropped blocks;
+24/26 LE u16 sampled peak/hook mask; byte 28 capture reason; 29–31 reserved zero.
+During playback, such a probe is sent every 200 ms without consuming queued PCM.
+The receiver accepts old 16-byte probes; old hosts never receive the extension.
+Every valid probe and PCM block participates in the same 31-bit sequence counter.
+
+A fresh pair requests Bluetooth output when A2DP and a compatible capture probe
+are ready. Explicit output selection cancels that automatic request. PSP speakers
+remain the reboot default for a previously saved device until output is selected.
+
+## Local combined PRX health (1.5.3)
+
+Command 04 is intercepted by picoGatewayExchange. Bytes 0–2 are version major,
+minor, patch; 3 indicates built-in audio; 4 worker alive; 5 capture ready;
+6 RemoteJoy USB ready; 7 negotiated capabilities; 8–9 hook mask; 10 capture
+reason; 11 reserved. Little-endian u32 values at 12/16 are attempted/successful
+audio exchanges, 20/24 captured/dropped blocks, and 28 age of last successful
+exchange in microseconds (UINT32_MAX before success). Offset 32 is u16 sampled
+peak; 34 is the current/last USB exchange step (0 idle, 1 bus lock, 2 receive submission,
+3 send submission, 4 send completion, 5 reply completion, 6 reply validation,
+7 success); 35 reserved; 36–39 is the signed USB/kernel error code (1.5.4). This query does not depend on the Pico audio heartbeat.

@@ -16,9 +16,14 @@ static volatile int alive, ready, inflight;
 static volatile unsigned route_flags, heartbeat;
 static uint64_t epoch;
 static uint8_t packet[PG_AUDIO_PACKET] __attribute__((aligned(64)));
-struct Hook { unsigned nid, modern, target, trampoline[5]; void *replacement, *original; };
+struct Hook { unsigned nid, modern; uintptr_t target; void *replacement, *original; };
 static struct Hook hooks[16];
 static unsigned standard_rate = PG_AUDIO_RATE;
+static uint32_t capture_blocks, capture_drops, exchange_attempts, exchange_successes, exchange_at;
+static uint16_t capture_peak, hook_mask;
+static uint8_t capture_reason;
+static bool standard_capture, src_capture;
+
 static int (*rest_length)(int);
 static unsigned ticks(void)
 {
@@ -29,19 +34,32 @@ static int capture(unsigned channel, int left, int right, void *buffer, int bloc
     if (!ready || !route_flags || sceKernelGetSystemTimeLow() - heartbeat > 250000 ||
         channel >= PG_AUDIO_CHANNELS || !buffer || lock < 0) return 0;
     struct Channel c = channels[channel];
-    if (!c.frames || c.frames > 65472 || !c.rate) return 0;
+    if (!c.frames || c.frames > 65472 || !c.rate) { capture_reason = 1; ++capture_drops; return 0; }
     if (!blocking && rest_length && rest_length(channel) > 0) return 0;
     if (left < 0) left = c.left;
     if (right < 0) right = c.right;
     if (left > 32768 || right > 32768) return 0;
-    unsigned addr = (unsigned)buffer, bytes = c.frames * c.channels * 2;
+    unsigned addr = (unsigned)(uintptr_t)buffer, bytes = c.frames * c.channels * 2;
+    unsigned user_alias = addr & ~0x40000000u;
     unsigned physical = addr & 0x1fffffffU;
     unsigned end = sceKernelGetModel() == 0 ? 0x0a000000u : 0x0c000000u;
     if ((addr & 1) || physical < 0x08000000u || physical > end - bytes ||
-        (pspSdkGetK1() && (addr < 0x08800000u || addr > end - bytes))) return 0;
-    if (sceKernelPollSema(lock, 1) < 0) return 0;
+        (pspSdkGetK1() && (user_alias < 0x08800000u || user_alias > end - bytes))) {
+        capture_reason = 2; ++capture_drops; return 0;
+    }
+    if (sceKernelPollSema(lock, 1) < 0) { capture_reason = 3; ++capture_drops; return 0; }
     int copied = pg_audio_mix(&mixer, channel, buffer, c.frames, c.channels, c.rate,
         left, right, ticks());
+    if (copied) {
+        ++capture_blocks; capture_reason = 0;
+        const int16_t *input = buffer;
+        /* A sampled peak diagnoses silent capture without another full-buffer scan. */
+        for (unsigned i = 0; i < c.frames; i += 16)
+            for (unsigned ch = 0; ch < c.channels; ++ch) {
+                int sample = input[i * c.channels + ch]; unsigned peak = sample < 0 ? -sample : sample;
+                if (peak > capture_peak) capture_peak = peak;
+            }
+    } else { capture_reason = 4; ++capture_drops; }
     sceKernelSignalSema(lock, 1);
     return copied && (route_flags & PG_AUDIO_MUTE);
 }
@@ -144,78 +162,77 @@ static int frequency_hook(int rate)
     }
     return result;
 }
-static unsigned find(unsigned nid,unsigned modern)
+static uintptr_t find(unsigned nid,unsigned modern)
 {
-    unsigned addr = sctrlHENFindFunction("sceAudio_Driver", "sceAudio", nid);
+    uintptr_t addr = sctrlHENFindFunction("sceAudio_Driver", "sceAudio", nid);
     if (!addr) addr = sctrlHENFindFunction("sceAudio_Driver", "sceAudio_driver", nid);
     if (!addr && modern) addr = sctrlHENFindFunction("sceAudio_Driver", "sceAudio_driver", modern);
     return addr;
 }
-static int relocatable(unsigned word)
-{
-    unsigned op = word >> 26;
-    /* A copied prologue must not contain a PC-relative branch or jump. */
-    return !(op >= 1 && op <= 7) && !(op >= 20 && op <= 23) &&
-        !(op == 0 && ((word & 63) == 8 || (word & 63) == 9));
-}
 static int install(void)
 {
     const struct Hook definitions[] = {
-        {0x5ec81c55,0x4f959094,0,{0},reserve_hook,NULL},
-        {0x6fc46853,0xda16ff61,0,{0},release_hook,NULL},
-        {0xcb2e439e,0x093c7a46,0,{0},length_hook,NULL},
-        {0x95fd0c2d,0x63b5a460,0,{0},format_hook,NULL},
-        {0xb7e1d8e7,0xfad7b114,0,{0},volume_hook,NULL},
-        {0x8c1009b2,0x671e97e8,0,{0},output_hook,NULL},
-        {0x136caf51,0x5cdef9a4,0,{0},blocking_hook,NULL},
-        {0xe2d56b2d,0x17d856b9,0,{0},panned_hook,NULL},
-        {0x13f592bc,0xb7ccf1d7,0,{0},panned_blocking_hook,NULL},
-        {0x38553111,0x837701cc,0,{0},src_reserve_hook,NULL},
-        {0x5c37c0ae,0xb7f5a1b2,0,{0},src_release_hook,NULL},
-        {0xe0727056,0xac81de4f,0,{0},src_output_hook,NULL},
-        {0x01562ba3,0,0,{0},output2_reserve_hook,NULL},
-        {0x63f2889c,0,0,{0},output2_length_hook,NULL},
-        {0x2d53f36e,0,0,{0},output2_output_hook,NULL},
-        {0xa2beaa6c,0x4a0fe97d,0,{0},frequency_hook,NULL}
+        {0x5ec81c55,0x4f959094,0,reserve_hook,NULL},
+        {0x6fc46853,0xda16ff61,0,release_hook,NULL},
+        {0xcb2e439e,0x093c7a46,0,length_hook,NULL},
+        {0x95fd0c2d,0x63b5a460,0,format_hook,NULL},
+        {0xb7e1d8e7,0xfad7b114,0,volume_hook,NULL},
+        {0x8c1009b2,0x671e97e8,0,output_hook,NULL},
+        {0x136caf51,0x5cdef9a4,0,blocking_hook,NULL},
+        {0xe2d56b2d,0x17d856b9,0,panned_hook,NULL},
+        {0x13f592bc,0xb7ccf1d7,0,panned_blocking_hook,NULL},
+        {0x38553111,0x837701cc,0,src_reserve_hook,NULL},
+        {0x5c37c0ae,0xb7f5a1b2,0,src_release_hook,NULL},
+        {0xe0727056,0xac81de4f,0,src_output_hook,NULL},
+        {0x01562ba3,0,0,output2_reserve_hook,NULL},
+        {0x63f2889c,0,0,output2_length_hook,NULL},
+        {0x2d53f36e,0,0,output2_output_hook,NULL},
+        {0xa2beaa6c,0x4a0fe97d,0,frequency_hook,NULL}
     };
     memcpy(hooks, definitions, sizeof(hooks));
-    for (unsigned i = 0; i < 16; ++i) {
-        struct Hook *h = &hooks[i];
-        h->target = find(h->nid,h->modern);
-        if (!h->target) { if (i < 12) return 0; continue; }
-        for (unsigned j = 0; j < i; ++j)
-            if (h->target == hooks[j].target) { h->target = 0; break; }
-        if (!h->target) continue; /* Firmware aliases already run through the first hook. */
-        if (!relocatable(_lw(h->target)) || !relocatable(_lw(h->target + 4))) {
-            if (i < 12) return 0;
-            h->target = 0; continue;
-        }
-        h->trampoline[0] = _lw(h->target); h->trampoline[1] = _lw(h->target + 4);
-        h->trampoline[2] = 0;
-        h->trampoline[3] = 0x08000000u | (((h->target + 8) & 0x0ffffffc) >> 2);
-        h->trampoline[4] = 0;
-    }
+    for (unsigned i = 0; i < 16; ++i) hooks[i].target = find(hooks[i].nid,hooks[i].modern);
+    standard_capture = hooks[0].target && (hooks[5].target || hooks[6].target ||
+        hooks[7].target || hooks[8].target);
+    src_capture = hooks[9].target && hooks[11].target;
+    bool output2_capture = hooks[12].target && hooks[14].target;
+    if (!standard_capture && !src_capture && !output2_capture) { hook_mask = 0; return 0; }
+    /* Intercept user audio syscalls. Original Sony entry points stay intact,
+       so branches/jumps in their prologues do not disable PCM capture. */
     int interrupt = pspSdkDisableInterrupts();
+    hook_mask = 0;
     for (unsigned i = 0; i < 16; ++i) {
         struct Hook *h = &hooks[i];
-        if (!h->target) continue;
-        h->original = h->trampoline;
-        _sw(0x08000000u | (((unsigned)h->replacement & 0x0ffffffc) >> 2),h->target);
-        _sw(0,h->target + 4);
+        if (!h->target || (i < 9 && !standard_capture) ||
+            (i >= 9 && i <= 11 && !src_capture) ||
+            (i >= 12 && i <= 14 && !output2_capture)) continue;
+        bool alias = false;
+        for (unsigned j = 0; j < i; ++j)
+            if (hooks[j].original && h->target == hooks[j].target) { alias = true; break; }
+        if (alias) continue;
+        h->original = (void *)h->target;
+        sctrlHENPatchSyscall(h->original,h->replacement);
+        hook_mask |= 1u << i;
     }
-    sceKernelDcacheWritebackInvalidateAll(); sceKernelIcacheInvalidateAll();
+    sceKernelDcacheWritebackInvalidateAll();
     pspSdkEnableInterrupts(interrupt);
     rest_length = (void *)find(0xb011922f,0x9d77949e);
-    return 1;
+    return standard_capture || src_capture || output2_capture;
 }
 static int audio_thread(SceSize size, void *arg)
 {
     (void)size; (void)arg;
-    unsigned sequence = 0;
+    unsigned sequence = 0, last_diagnostic = 0, last_install = sceKernelGetSystemTimeLow();
     while (alive) {
+        if (!ready && sceKernelGetSystemTimeLow() - last_install >= 1000000) {
+            ready = install(); capture_reason = ready ? 0 : 5;
+            last_install = sceKernelGetSystemTimeLow();
+        }
         if (!rjmUsbAudioSupported()) { route_flags = 0; sceKernelDelayThread(100000); continue; }
         unsigned now = ticks(), frames = 0;
-        if (route_flags) {
+        bool diagnostics = rjmUsbAudioDiagnosticsSupported();
+        bool diagnostic_probe = diagnostics && (!route_flags ||
+            sceKernelGetSystemTimeLow() - last_diagnostic >= 200000);
+        if (route_flags && !diagnostic_probe) {
             if ((int32_t)(now - mixer.read) < (int32_t)PG_AUDIO_FRAMES) {
                 sceKernelDelayThread(1000); continue;
             }
@@ -224,11 +241,19 @@ static int audio_thread(SceSize size, void *arg)
             pg_audio_read(&mixer,packet + 16,PG_AUDIO_FRAMES);
             sceKernelSignalSema(lock,1); frames = PG_AUDIO_FRAMES;
         }
+        if (diagnostic_probe) {
+            pg_w32(packet + 16,capture_blocks); pg_w32(packet + 20,capture_drops);
+            pg_w16(packet + 24,capture_peak); pg_w16(packet + 26,hook_mask);
+            packet[28] = capture_reason; memset(packet + 29,0,3);
+            last_diagnostic = sceKernelGetSystemTimeLow();
+        }
         pg_w32(packet,PG_AUDIO_MAGIC); pg_w32(packet + 4,PG_AUDIO_COMMAND);
         pg_w32(packet + 8,frames);
         pg_w32(packet + 12,(sequence++ & 0x7fffffffu) | (ready ? 0x80000000u : 0));
         unsigned flags = 0;
-        if (!rjmUsbAudioExchange(packet,16 + frames * 4,&flags)) flags = 0;
+        ++exchange_attempts;
+        if (!rjmUsbAudioExchange(packet,diagnostic_probe ? 32 : 16 + frames * 4,&flags)) flags = 0;
+        else { ++exchange_successes; exchange_at = sceKernelGetSystemTimeLow(); }
         heartbeat = sceKernelGetSystemTimeLow();
         if (!route_flags && flags && sceKernelWaitSema(lock,1,NULL) >= 0) {
             pg_audio_mixer_reset(&mixer,ticks()); sceKernelSignalSema(lock,1);
@@ -246,6 +271,7 @@ int gateway_audio_start(void)
     epoch = sceKernelGetSystemTimeWide();
     pg_audio_mixer_reset(&mixer,0);
     ready = install();
+    if (!ready) capture_reason = 5;
     alive = 1;
     worker = sceKernelCreateThread("PicoAudio",audio_thread,40,0x2000,0,NULL);
     if (worker < 0 || sceKernelStartThread(worker,0,NULL) < 0) { gateway_audio_stop(); return -1; }
@@ -261,10 +287,26 @@ void gateway_audio_stop(void)
     for (unsigned i = 0; i < 16; ++i) {
         struct Hook *h = &hooks[i];
         if (!h->original) continue;
-        _sw(h->trampoline[0],h->target); _sw(h->trampoline[1],h->target + 4);
+        sctrlHENPatchSyscall(h->replacement,h->original);
     }
-    sceKernelDcacheWritebackInvalidateAll(); sceKernelIcacheInvalidateAll();
+    sceKernelDcacheWritebackInvalidateAll();
     pspSdkEnableInterrupts(interrupt);
     while (inflight) sceKernelDelayThread(1000);
     if (lock >= 0) { sceKernelDeleteSema(lock); lock = -1; }
+}
+
+void gateway_audio_status(uint8_t out[40])
+{
+    memset(out,0,40);
+    out[0] = 1; out[1] = 5; out[2] = 4; out[3] = 1;
+    out[4] = alive && worker >= 0; out[5] = ready;
+    out[6] = rjmUsbAudioUSBReady(); out[7] = rjmUsbAudioCapabilities();
+    pg_w16(out + 8,hook_mask); out[10] = capture_reason;
+    pg_w32(out + 12,exchange_attempts); pg_w32(out + 16,exchange_successes);
+    pg_w32(out + 20,capture_blocks); pg_w32(out + 24,capture_drops);
+    pg_w32(out + 28,exchange_successes ? sceKernelGetSystemTimeLow() - exchange_at : UINT32_MAX);
+    pg_w16(out + 32,capture_peak);
+    unsigned stage; int error;
+    rjmUsbAudioTransferStatus(&stage,&error);
+    out[34] = stage; pg_w32(out + 36,(uint32_t)error);
 }

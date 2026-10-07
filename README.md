@@ -24,20 +24,30 @@ Implemented:
 - Existing RemoteJoy web portal remains a fallback for advanced button mapping.
 - Native sanitized packet/protocol tests and actual lwIP callback/queue tests.
 
-**1.5.1 adds a graphical PSP dashboard and Bluetooth headphone pairing/audio.**
+**1.5.3 keeps audio in the combined RemoteJoy PRX and recovers stalled USB audio.**
+The app now checks the combined plugin directly instead of reporting a missing
+audio PRX when the USB heartbeat is absent. Failed reads/replies are retried.
+The user confirmed Buds Live pairing, but Bluetooth output returned Unsupported.
+Capture now uses CFW audio syscalls with independent API groups, accepts uncached
+PCM buffers, and retries if the audio driver loads late. New pairings select
+headphones when ready; X test tone enables Bluetooth output and the screen shows
+PCM, non-silent sound and Bluetooth packet counts. Audible playback still needs
+a hardware retest.
+
+1.5 / 1.5.1 added the graphical PSP dashboard and Bluetooth headphone pairing/audio.
 Headphone discovery shows up to 32 nearby Classic Bluetooth devices with names,
 addresses and signal strength, and requests missing device names. The scanner
 uses general inquiry independently of controller discovery so unnamed or unusual
 class information does not hide devices such as Galaxy Buds Live. The first
 scanner did not find the user's Buds Live; the revised discovery behavior is
-covered by native tests, but a successful hardware retest is still required.
+covered by native tests, but the user has now confirmed headphone pairing.
 
 The kernel plugin taps PSP PCM, sends it over the existing RemoteJoy USB bulk
 channel and the Pico encodes SBC for an A2DP headphone. The app selects PSP,
 Bluetooth, or both outputs, adjusts headphone volume, and plays a test tone.
 Install the matching **PRX, Pico UF2 and EBOOT.PBP**, then reboot the PSP.
-The package is `artifacts/Pico-Gateway-1.5.1.zip`.
-See [AUDIO.md](AUDIO.md) for controls, Buds Live pairing instructions, supported
+The package is `artifacts/Pico-Gateway-1.5.3.zip`.
+See [AUDIO.md](docs/AUDIO.md) for controls, Buds Live pairing instructions, supported
 capture paths and hardware qualification limits. Builds and native audio/network/
 USB checks pass; physical audio and crash-free operation remain hardware checks.
 
@@ -72,8 +82,21 @@ USB checks pass; physical audio and crash-free operation remain hardware checks.
 Use the app's Internet Test for DNS/TCP/HTTP. Square sets a custom `host:port`
 (default port 80) and path for larger transfers. The result includes body length
 and FNV checksum. An optional LAN fixture is `tests/serve_transfer.py`.
-[HARDWARE_TESTS.md](HARDWARE_TESTS.md) describes the complete qualification run.
+[HARDWARE_TESTS.md](docs/HARDWARE_TESTS.md) describes the complete qualification run.
 Normal operation and configuration need no PC, phone or browser.
+
+## Repository layout
+
+- `remotejoy-minus/`: combined PSP plugin and Pico firmware; upstream layout retained.
+- `psp/gateway_config_app/`: companion app and its artwork.
+- `shared/`: protocol and audio code shared by PSP and Pico.
+- `tests/`: native regression tests and hardware test utilities.
+- `scripts/`: repository maintenance commands.
+- `docs/`: architecture, audio setup, protocol, build reports and hardware checks.
+- `pspkit-usbnet/`: original USB networking implementation and host utilities.
+- `.build/`: disposable native test outputs.
+- `.build-tools/`: downloaded SDKs and toolchains, preserved by cleanup.
+- `artifacts/`: packaged releases, preserved by cleanup.
 
 ## Build
 
@@ -89,6 +112,21 @@ make PICO_SDK_PATH=/path/to/pico-sdk \
      PICO_TOOLCHAIN_PATH=/path/to/arm-toolchain \
      PICOTOOL_DIR=/path/to/picotool/cmake
 ```
+
+```sh
+make help           # list build and maintenance commands
+make clean-dry-run  # preview generated files/directories to remove
+make clean          # remove build outputs and CMake caches
+make fresh          # clean, rebuild all three components, run native tests
+```
+
+Cleanup needs Python 3, but does not need the PSP SDK. It removes generated PSP
+objects/binaries, native test outputs, Python caches, and recognized Pico CMake
+build directories (including `PICO_BUILD`). Source, artwork, dependencies and
+release archives are retained. Custom `PICO_BUILD` directories must be inside
+this repository and contain a CMake cache identifying the Pico source project;
+unsafe paths are rejected before anything is deleted. Use `make fresh` rather
+than `make -j clean all`, which could race deletion against compilation.
 
 Targets: `make psp`, `make pico`, `make app`, `make test`, `make test-lwip`,
 `make test-rp2`, `make test-audio`.
@@ -107,8 +145,8 @@ make -C remotejoy-minus RJM_GATEWAY=1 RJM_ENABLE_POPS_2P=1 RJM_ENABLE_POPS_AIM=1
 
 The corresponding prebuilt PRX is `artifacts/pops/remotejoy-minus.prx`.
 Binary licenses, ELF/map files, logs and SHA256 checksums accompany the artifacts.
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the repository inspection and
-[PROTOCOL.md](PROTOCOL.md) for exact configuration commands/fields.
+See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the repository inspection and
+[PROTOCOL.md](docs/PROTOCOL.md) for exact configuration commands/fields.
 
 ## Current limits
 

@@ -15,6 +15,7 @@ enum PgCommand
     PG_VERSION_GET = 1,
     PG_STATUS = 2,
     PG_STATS = 3,
+    PG_PLUGIN_STATUS = 4,
     PG_WIFI_SCAN = 0x10,
     PG_WIFI_RESULT = 0x11,
     PG_WIFI_CONNECT = 0x12,
@@ -34,6 +35,7 @@ enum PgCommand
     PG_AUDIO_ROUTE_SET = 0x45,
     PG_AUDIO_VOLUME = 0x46,
     PG_AUDIO_CANCEL = 0x47,
+    PG_AUDIO_DIAGNOSTICS = 0x48,
     PG_SAVE = 0x30,
     PG_REBOOT = 0x31
 };

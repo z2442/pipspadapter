@@ -27,10 +27,20 @@ with tempfile.TemporaryDirectory(prefix="pipsp-audio-") as directory:
     mixer = temp / "mixer"
     run(compiler + flags + ["-Ishared", "shared/gateway_audio.c", "tests/gateway_audio_test.c", "-o", str(mixer)])
     run([str(mixer)])
+    psp_hooks = temp / "psp-hooks"
+    run(compiler + flags + ["-Itests/psp_audio_stubs", "-Ishared", "-Wno-int-to-pointer-cast",
+        "tests/gateway_psp_audio_test.c", "shared/gateway_audio.c", "-o", str(psp_hooks)])
+    run([str(psp_hooks)])
     includes = [root / "tests/audio_stubs", root / "remotejoy-minus/pico2w", root / "shared",
                 root / "remotejoy-minus/pico2w/external/joypad-os/src", bt / "src",
                 bt / "3rd-party/yxml", bt / "3rd-party/bluedroid/encoder/include",
                 bt / "3rd-party/bluedroid/decoder/include"]
+    hostfs = temp / "hostfs"
+    hostfs_flags = flags + ["-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-DBTSTACK_USE_CYW43=1"]
+    hostfs_flags += ["-I" + str(path) for path in includes]
+    hostfs_flags.append("-I" + str(root / "remotejoy-minus/rp2040-zero"))
+    run(compiler + hostfs_flags + ["tests/gateway_hostfs_test.c", "shared/gateway_audio.c", "-o", str(hostfs)])
+    run([str(hostfs)])
     backend_flags = flags + ["-ffunction-sections", "-fdata-sections", "-DBTSTACK_USE_CYW43=1"]
     backend_flags += ["-I" + str(path) for path in includes]
     sources = [root / "tests/gateway_audio_backend_test.c", root / "shared/gateway_audio.c",

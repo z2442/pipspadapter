@@ -1,4 +1,4 @@
-# Bluetooth headphones — Pico Gateway 1.5.1
+# Bluetooth headphones — Pico Gateway 1.5.3
 
 The PSP companion now has a double-buffered dashboard, separate controller and
 headphone screens, live status, scrolling device lists, an XMB icon, and the
@@ -13,10 +13,15 @@ sink; phones/computers in the list may not support that role.
 The user reported that Galaxy Buds Live did not appear in the first discovery
 implementation. The revised scanner bypasses controller auto-connect and
 GIAC/LIAC alternation, removes the audio-class-only filter, and resolves missing
-names. Native tests reproduce unnamed/missing-class discovery and name lookup;
-**successful discovery, pairing and playback with physical Buds Live are not yet
-verified**. Samsung lists A2DP among their supported profiles:
+names. Native tests reproduce unnamed/missing-class discovery and name lookup.
+The user subsequently confirmed that the headphones pair, but reported
+no audio and Unsupported output selection. **Playback with the 1.5.3 update
+still needs a hardware retest**. Samsung lists A2DP among their supported profiles:
 https://www.samsung.com/us/business/support/owners/product/galaxy-buds-live/
+
+Audio capture is built into **remotejoy-minus.prx**; no separate audio PRX is
+required. Version 1.5.3 corrects the misleading missing-plugin message and retries
+failed or stalled HostFS reads/replies that could stop audio heartbeats.
 
 ## Install all three matching components
 
@@ -25,7 +30,7 @@ https://www.samsung.com/us/business/support/owners/product/galaxy-buds-live/
   for VSH and GAME and reboot the PSP to load the new kernel code.
 - `PSP/GAME/PicoGateway/EBOOT.PBP`: replace the companion app.
 
-The ready-to-copy archive is `artifacts/Pico-Gateway-1.5.1.zip`. Individual files
+The ready-to-copy archive is `artifacts/Pico-Gateway-1.5.3.zip`. Individual files
 also use the existing `artifacts/psp/` and `artifacts/pico2w/` paths. Existing
 controller, Wi-Fi and mapping records are preserved. Audio output starts on PSP
 speakers after Pico reboot; the saved headphone can reconnect when Bluetooth
@@ -42,9 +47,10 @@ output is selected.
    live count, names, addresses and signal levels. Allow name lookup to finish.
    Up/down scrolls the list; **X** pairs the selected device. A name lookup already
    in flight can briefly return Busy; retry once the name appears.
-3. On the headphone screen, **Left/Right** cycles between PSP speakers, Bluetooth
+3. A new pairing selects headphones once the stream and PSP capture are ready.
+   On the headphone screen, **Left/Right** cycles between PSP speakers, Bluetooth
    headphones, and headphones + PSP speakers. **L/R shoulder buttons** adjust
-   headphone volume in 5% steps. **X** plays a one-second triangle-wave test tone
+   headphone volume in 5% steps. **X** selects Bluetooth output if necessary and plays a one-second triangle-wave test tone
    through the ordinary PSP audio API, exercising the PCM capture path.
 4. **Select** forgets the headphones after a confirmation. Forget the current
    headphone before pairing a replacement. **O** cancels a scan without stopping
@@ -57,14 +63,17 @@ output is selected.
 
 ## Audio path and recovery
 
-PSP output API hooks tap eight standard channels plus SRC/Output2. They preserve
+CFW syscall-table hooks tap user PSP output APIs for eight standard channels plus SRC/Output2. They preserve
 original output timing and return values, mix on a shared bounded sample timeline,
 apply channel volume/panning, duplicate mono, and resample SRC to 44.1 kHz using
 nearest-neighbor sampling. Standard 44.1/48 kHz changes are tracked when the
-firmware exposes the frequency setter. Unrecognized/non-relocatable kernel entry
-prologues disable capture rather than patching unsupported instructions.
+firmware exposes the frequency setter. Original Sony entry points stay intact, including branches/jumps. Capture groups
+are installed independently, and startup retries if the audio driver is not yet
+loaded. Standard user cached and uncached RAM aliases are accepted. Kernel code
+that calls driver functions directly bypasses these user syscall hooks.
 
-The plugin exchanges either a 16-byte probe or a 1024-byte block containing 252
+The plugin exchanges a 16-byte legacy probe, negotiated 32-byte diagnostic probe,
+or a 1024-byte block containing 252
 stereo PCM frames using the existing RemoteJoy HostFS bulk endpoints. The host
 advertises a new capability after HELLO; older hosts never receive the extension.
 No new USB interfaces/endpoints are added. Controller event submission still runs
@@ -79,7 +88,12 @@ Bluetooth output is selected, capture succeeds, and the Pico recently sent media
 Mirror mode keeps them audible. A missing heartbeat restores local playback
 within 250 ms; transport waits are bounded. Headphone disconnection removes the
 mute flag and triggers bounded reconnect attempts while Bluetooth output remains
-selected. The headphone record and link key use separate flash tags. Headphone
+selected. The headphone record and link key use separate flash tags.
+The app shows PCM, sound (non-silent PCM) and BT media counters. New diagnostics
+include the PSP hook mask, captured/dropped blocks, sampled peak and failure
+reason. The app reads capture health directly from the combined RemoteJoy PRX,
+even when the audio USB heartbeat is absent. It distinguishes unavailable capture
+APIs, a stopped worker and a waiting USB link. Headphone
 volume adjustments are session-only; the volume at pairing is saved with the
 headphone record. Global PSP hardware-volume processing is not copied into PCM;
 use the companion's headphone volume setting.
