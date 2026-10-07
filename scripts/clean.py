@@ -56,6 +56,9 @@ def plan(root, pico_build, tracked):
         add(p)
         if not p.exists() or p.is_relative_to(root / '.build'):
             continue
+        # Standard output paths may contain an interrupted configure with no cache.
+        if p.parent in sources and p.name in {'build', 'build-gateway'}:
+            continue
         cache = p / 'CMakeCache.txt'
         expected = {f'CMAKE_HOME_DIRECTORY:INTERNAL={source}' for source in sources}
         if not cache.is_file() or not expected.intersection(cache.read_text().splitlines()):

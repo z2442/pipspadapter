@@ -49,7 +49,7 @@ test-audio:
 	mkdir -p "$@"
 
 help:
-	@printf '%s\n' 'make all            Build PSP plugin, Pico firmware, companion and run tests' 'make psp/pico/app   Build one component' 'make test          Protocol and networking tests' 'make test-lwip     lwIP integration tests' 'make test-rp2      USB host recovery tests' 'make test-audio    Audio capture, USB and Bluetooth tests' 'make clean-dry-run Preview cleanup' 'make clean         Remove generated files; keep dependencies and releases' 'make fresh         Clean, then build and test everything'
+	@printf '%s\n' 'make all            Build PSP plugin, Pico firmware, companion and run tests' 'make psp/pico/app   Build one component' 'make test          Protocol and networking tests' 'make test-lwip     lwIP integration tests' 'make test-rp2      USB host recovery tests' 'make test-audio    Audio capture, USB and Bluetooth tests' 'make test-clean    Cleanup safety tests' 'make clean-dry-run Preview cleanup' 'make clean         Remove generated files; keep dependencies and releases' 'make fresh         Clean, then build and test everything'
 
 clean:
 	python3 scripts/clean.py --pico-build "$(PICO_BUILD)"

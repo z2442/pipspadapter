@@ -37,6 +37,11 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(clean.plan(self.root, 'custom', {Path('tests/__pycache__/old.pyc')}),
                          [self.root / 'tests/__pycache__'])
 
+    def test_interrupted_default_configure(self):
+        self.file('remotejoy-minus/pico2w/build-gateway/CMakeFiles/partial')
+        self.assertEqual(clean.plan(self.root, 'remotejoy-minus/pico2w/build-gateway', set()),
+                         [self.root / 'remotejoy-minus/pico2w/build-gateway'])
+
     def test_valid_custom_cmake_directory(self):
         self.file('custom/CMakeCache.txt', 'CMAKE_HOME_DIRECTORY:INTERNAL=' + str(self.root / 'remotejoy-minus/pico2w'))
         self.assertEqual(clean.plan(self.root, 'custom', set()), [self.root / 'custom'])
